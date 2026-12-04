@@ -1,0 +1,13 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+type: object
+additionalProperties: false
+required: [text, marker]
+properties:
+  text:
+    type: string
+    description: Multiline text to filter.
+    maxLength: 6000
+  marker:
+    type: string
+    description: Literal marker to search for.
+    maxLength: 80

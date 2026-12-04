@@ -1,0 +1,30 @@
+url: http://localhost:9931/v1
+models:
+  - name: precise
+    id: default
+    params: {temperature: 0, reasoning: false}
+  - name: draft
+    id: default
+    params: {temperature: 0.3, reasoning: false}
+
+prompts:
+  - name: brief
+    text: |
+      Analyze only the logs supplied by the participant. Use extract_lines for exact marker searches. Identify impact and unknowns, and suggest checks without executing them.
+
+cmds:
+  - name: extract_lines
+    run: >-
+      python3 -c 'import sys; print("\n".join(line for line in sys.argv[1].splitlines() if sys.argv[2].casefold() in line.casefold()))' {text} {marker}
+    schema: !file schemas/extract_lines.yaml
+    timeout: 5s
+
+stages:
+  - name: triage
+    desc: Summarize supplied incident evidence.
+    model: precise
+    prompt: [brief]
+    finish: false
+    calls: [extract_lines]
+
+limits: {turns: 8, time: 90}

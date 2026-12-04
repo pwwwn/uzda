@@ -1,0 +1,36 @@
+url: http://localhost:9931/v1
+models:
+  - name: precise
+    id: default
+    params: {temperature: 0, reasoning: false}
+  - name: draft
+    id: default
+    params: {temperature: 0.3, reasoning: false}
+
+prompts:
+  - name: brief
+    text: |
+      In intake, transfer to review before answering. In review, check the supplied config for contradictions. Use format_json if asked to validate or format JSON. Report any remaining uncertainty.
+
+cmds:
+  - name: format_json
+    run: >-
+      python3 -c 'import json,sys; print(json.dumps(json.loads(sys.argv[1]), indent=2, sort_keys=True))' {text}
+    schema: !file schemas/format_json.yaml
+    timeout: 5s
+
+stages:
+  - name: intake
+    desc: Route the review.
+    model: draft
+    prompt: [brief]
+    finish: false
+    next: [review]
+  - name: review
+    desc: Review the configuration.
+    model: precise
+    prompt: [brief]
+    finish: false
+    calls: [format_json]
+
+limits: {turns: 8, time: 90}

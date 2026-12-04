@@ -1,0 +1,22 @@
+url: http://localhost:9931/v1
+models:
+  - name: precise
+    id: default
+    params: {temperature: 0, reasoning: false}
+  - name: draft
+    id: default
+    params: {temperature: 0.3, reasoning: false}
+
+prompts:
+  - name: brief
+    text: |
+      Answer directly. State assumptions when they materially affect the answer. Ask one focused question if the request is ambiguous.
+
+stages:
+  - name: conversation
+    desc: Answer the participant.
+    model: precise
+    prompt: [brief]
+    finish: false
+
+limits: {turns: 8, time: 90}

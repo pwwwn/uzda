@@ -1,0 +1,30 @@
+url: http://localhost:9931/v1
+models:
+  - name: precise
+    id: default
+    params: {temperature: 0, reasoning: false}
+  - name: draft
+    id: default
+    params: {temperature: 0.3, reasoning: false}
+
+prompts:
+  - name: brief
+    text: |
+      Analyze only text provided in the request. When asked for an exact occurrence count, use count_terms with the supplied excerpt. Distinguish evidence from inference.
+
+cmds:
+  - name: count_terms
+    run: >-
+      python3 -c 'import sys; print(sys.argv[1].casefold().count(sys.argv[2].casefold()))' {text} {term}
+    schema: !file schemas/count_terms.yaml
+    timeout: 5s
+
+stages:
+  - name: evidence
+    desc: Find and cite the evidence.
+    model: precise
+    prompt: [brief]
+    finish: false
+    calls: [count_terms]
+
+limits: {turns: 8, time: 90}
