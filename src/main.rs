@@ -8416,6 +8416,9 @@ mod cli {
                 continue;
             }
             if !positional && arg == "--no-color" {
+                if !chat {
+                    return Err("--no-color is only available for chat".into());
+                }
                 no_color = true;
                 continue;
             }
@@ -8497,11 +8500,12 @@ mod cli {
                 if path == std::path::Path::new("examples/chat.yaml") && query == ["Hello"]
         ));
         assert!(parse(&["chat", "--json"]).is_err());
+        assert!(parse(&["run", "--no-color"]).is_err());
         Ok(())
     }
 
     pub fn help() -> String {
-        "Usage:\n  uzda run [MANIFEST] [--query TEXT]\n  uzda chat [MANIFEST] [--query TEXT] [--resume TRACE_ID] [--text]\n  uzda validate [MANIFEST]\n  uzda serve MANIFEST\n\nRun reads stdin when --query is omitted with piped input, or set to '-'.\n  --no-color    Disable chat colors\n  -q, --quiet    Hide tool output; keep fatal errors\n  -v, --verbose  Also show stage, call and result events\n  -j, --json     Write the run summary as JSON\n\nHTTP dump: GET /dump/{trace_id}?at=N\nChat dump: !dump [PATH]\n".to_string()
+        "Usage:\n  uzda run [MANIFEST] [--query TEXT]\n  uzda chat [MANIFEST] [--query TEXT] [--resume TRACE_ID] [--text] [--no-color]\n  uzda validate [MANIFEST]\n  uzda serve MANIFEST\n\nRun reads stdin when --query is omitted with piped input, or set to '-'.\nRun options:\n  -q, --quiet    Hide tool output; keep fatal errors\n  -v, --verbose  Also show stage, call and result events\n  -j, --json     Write the run summary as JSON\nChat options:\n  --no-color     Disable chat colors and Markdown styling\n  --text         Render the reply as plain text\n  --resume ID    Continue an existing trace\n\nHTTP dump: GET /dump/{trace_id}?at=N\nChat dump: !dump [PATH]\n".to_string()
     }
 
     pub async fn terminal_turn(
