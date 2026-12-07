@@ -4796,7 +4796,7 @@ mod session {
 
     pub enum Transcript<'a> {
         Begin,
-        Waiting(&'a str),
+        Waiting,
         ToolPending,
         ModelChunk { yaml: &'a str, text: &'a str },
         Reset,
@@ -5330,7 +5330,7 @@ mod session {
                             self.fail(message);
                             return end;
                         }
-                        self.transcript(Transcript::Waiting("Model request failed; retry pending"));
+                        self.transcript(Transcript::Waiting);
                         let mut stopped = self.stop.clone();
                         tokio::select! {
                             _ = tokio::time::sleep(Duration::from_millis(BACKOFF_MS * self.errors as u64)) => {},
@@ -5582,7 +5582,7 @@ mod session {
             let permit = match gate.try_acquire() {
                 Ok(p) => p,
                 Err(_) => {
-                    self.transcript(Transcript::Waiting("Waiting for a model slot"));
+                    self.transcript(Transcript::Waiting);
                     tokio::select! {
                         p = gate.acquire() => p.map_err(|_| "queue closed".to_owned())?,
                         _ = stopped.wait() => return Err("stopped".to_string()),
@@ -9288,7 +9288,7 @@ mod cli {
                     return self.flush(out);
                 }
                 match event {
-                    Transcript::Begin | Transcript::Waiting(_) | Transcript::ToolPending => {
+                    Transcript::Begin | Transcript::Waiting | Transcript::ToolPending => {
                         return Ok(());
                     }
                     Transcript::ModelChunk { yaml, .. } => {
@@ -9335,12 +9335,7 @@ mod cli {
                     Transcript::Begin => {
                         self.reply.begin(self.palette, &mut self.frame)?;
                     }
-                    Transcript::Waiting(status) => {
-                        if !self.yaml || self.reply.waiting {
-                            self.reply.finish(self.yaml, &mut self.frame)?;
-                        }
-                        self.status.push_str(status);
-                    }
+                    Transcript::Waiting => {}
                     Transcript::ToolPending => {
                         if !self.yaml || self.reply.waiting {
                             self.reply.finish(self.yaml, &mut self.frame)?;
