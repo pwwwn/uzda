@@ -4797,7 +4797,7 @@ mod session {
     pub enum Transcript<'a> {
         Begin,
         Waiting(&'a str),
-        ToolPending(&'a str, usize),
+        ToolPending,
         ModelChunk { yaml: &'a str, text: &'a str },
         Reset,
         Tools(&'a str),
@@ -5468,8 +5468,8 @@ mod session {
         }
 
         async fn run_calls(&mut self, calls: Vec<Call>) {
-            if let Some(first) = calls.first() {
-                self.transcript(Transcript::ToolPending(&first.name, calls.len()));
+            if !calls.is_empty() {
+                self.transcript(Transcript::ToolPending);
             }
             let h = self.harness.clone();
             let mut transfer_seen = false;
@@ -6632,7 +6632,7 @@ mod session {
                 transcript: Some(Box::new(move |event| {
                     let event = match event {
                         Transcript::Begin => "model".into(),
-                        Transcript::ToolPending(name, count) => format!("pending {name} {count}"),
+                        Transcript::ToolPending => "pending".into(),
                         Transcript::Tools(lines) => lines.to_owned(),
                         _ => return Ok(()),
                     };
@@ -6647,7 +6647,7 @@ mod session {
             }
             assert_eq!(events.len(), 3);
             assert_eq!(events[0], "model");
-            assert_eq!(events[1], "pending pause 1");
+            assert_eq!(events[1], "pending");
             assert!(matches!(result.end, End::TurnLimit(1)));
             assert!(
                 matches!(&trace.entries[2], Entry::Result(ResultRecord::Structured { ok: false, output, .. }) if output.starts_with("timeout"))
@@ -8534,7 +8534,6 @@ mod cli {
         use crate::session::{End, RequestSnapshot, Rig, Session, Terminal, Transcript};
         use crate::trace::{Entry, Palette, Trace};
         use std::collections::VecDeque;
-        use std::fmt::Write as _;
         use std::io::{self, Read, Write};
         use std::process::{Command, Stdio};
         use std::sync::{Arc, Mutex};
@@ -9285,7 +9284,7 @@ mod cli {
                     return self.flush(out);
                 }
                 match event {
-                    Transcript::Begin | Transcript::Waiting(_) | Transcript::ToolPending(_, _) => {
+                    Transcript::Begin | Transcript::Waiting(_) | Transcript::ToolPending => {
                         return Ok(());
                     }
                     Transcript::ModelChunk { yaml, .. } => {
@@ -9338,20 +9337,9 @@ mod cli {
                         }
                         self.status.push_str(status);
                     }
-                    Transcript::ToolPending(name, count) => {
+                    Transcript::ToolPending => {
                         if !self.yaml || self.reply.waiting {
                             self.reply.finish(self.yaml, &mut self.frame)?;
-                        }
-                        let (name, clipped) = preview_line(name, self.size.columns);
-                        write!(
-                            self.status,
-                            "Waiting for {name}{} result",
-                            if clipped { "…" } else { "" }
-                        )
-                        .map_err(io::Error::other)?;
-                        if count > 1 {
-                            write!(self.status, " ({count} calls in batch)")
-                                .map_err(io::Error::other)?;
                         }
                     }
                     Transcript::ModelChunk { yaml, text } => self.reply.append(
@@ -10096,16 +10084,13 @@ mod cli {
                 screen.update(Transcript::Begin, &mut out)?;
                 assert_eq!(out, b"  model:\nuser: ");
                 out.clear();
-                screen.update(Transcript::ToolPending("print", 1), &mut out)?;
-                assert_eq!(
-                    out,
-                    b"\r\x1b[J\x1b[A\x1b[9G\r\x1b[KWaiting for print result\nuser: "
-                );
+                screen.update(Transcript::ToolPending, &mut out)?;
+                assert_eq!(out, b"\r\x1b[J\x1b[A\x1b[9G\r\x1b[Kuser: ");
                 out.clear();
                 let tool =
                     crate::trace::tool_yaml("print", &serde_json::json!({}), true, "hi\nbye\n", 0);
                 screen.update(Transcript::Tools(&tool), &mut out)?;
-                assert_eq!(out, format!("\x1b[1A\r\x1b[J{tool}user: ").as_bytes());
+                assert_eq!(out, format!("\r\x1b[J{tool}user: ").as_bytes());
                 out.clear();
                 screen.update(Transcript::Begin, &mut out)?;
                 assert!(out.ends_with(b"  model:\nuser: "));

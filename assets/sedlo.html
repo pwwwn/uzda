@@ -118,7 +118,7 @@ window.MathJax={startup:{typeset:false,ready(){MathJax.startup.defaultReady();Ma
  }
  function toolCard(name,args,parent,pending=false){
   const card=node('details',undefined,'item tool'),summary=node('summary',formatCall(name,args));
-  if(pending)summary.append(node('span','Waiting for result…','pending-status'));
+  card.classList.toggle('pending',pending);
   card.append(summary);if(parent)parent.append(card);else add(card);return card;
  }
  function result(calls,name,value,success,parent){
