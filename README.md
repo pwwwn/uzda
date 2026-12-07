@@ -140,6 +140,24 @@ including trace writes, not the latency of a real model or rendering to a TTY.
 Set `UZDA_BENCH_BIN` to override the binary path and `UZDA_BENCH_BEFORE` to
 compare against a saved release binary in the same run.
 
+### Real-provider E2E
+
+The ignored real-provider test runs the release binary as a subprocess against
+the provider configured by `examples/research.yaml`. It uses a temporary `HOME`
+and verifies the final answer plus the persisted `user`, `call`, successful
+`result`, and `model` trace records. It is intentionally opt-in because it
+requires a reachable provider and may consume model resources:
+
+```sh
+cargo build --release
+UZDA_E2E=1 UZDA_E2E_BIN="$PWD/target/release/uzda" \\
+  cargo test --release real_provider_tool_trace -- --ignored --nocapture
+```
+
+This is distinct from the loopback benchmark: it does not use a mock SSE
+server. A successful process exit alone is not sufficient; the test inspects
+the trace to prove that the configured command was actually called.
+
 ## A harness in YAML
 
 ```yaml

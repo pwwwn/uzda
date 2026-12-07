@@ -10759,6 +10759,93 @@ mod cli {
             Ok(())
         }
 
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        #[ignore = "real provider; run with UZDA_E2E=1 cargo test --release --ignored real_provider_tool_trace"]
+        async fn real_provider_tool_trace() -> anyhow::Result<()> {
+            use crate::trace::{CallRecord, Entry, ResultRecord, UserText, parse_records};
+            use std::{fs, path::PathBuf, process::Stdio, time::Duration};
+            use tokio::process::Command;
+
+            if std::env::var("UZDA_E2E").as_deref() != Ok("1") {
+                eprintln!("skipped: set UZDA_E2E=1 to run against the configured provider");
+                return Ok(());
+            }
+            let binary = std::env::var_os("UZDA_E2E_BIN")
+                .map(PathBuf::from)
+                .unwrap_or_else(|| PathBuf::from("target/release/uzda"));
+            anyhow::ensure!(
+                binary.is_file(),
+                "release binary not found: {}",
+                binary.display()
+            );
+
+            let root = std::env::temp_dir().join(format!("uzda-real-e2e-{}", std::process::id()));
+            let _ = fs::remove_dir_all(&root);
+            fs::create_dir_all(root.join("schemas"))?;
+            struct Cleanup(PathBuf);
+            impl Drop for Cleanup {
+                fn drop(&mut self) {
+                    let _ = fs::remove_dir_all(&self.0);
+                }
+            }
+            let _cleanup = Cleanup(root.clone());
+            let source = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+            fs::copy(
+                source.join("examples/research.yaml"),
+                root.join("harness.yaml"),
+            )?;
+            fs::copy(
+                source.join("examples/schemas/count_terms.yaml"),
+                root.join("schemas/count_terms.yaml"),
+            )?;
+            let child = Command::new(binary)
+                .args(["run", "harness.yaml", "--query", "Count the word error in this text: error warning error. Use the tool and report the count."])
+                .current_dir(&root)
+                .env("HOME", &root)
+                .env("NO_PROXY", "127.0.0.1,localhost")
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .kill_on_drop(true)
+                .spawn()?;
+            let output =
+                tokio::time::timeout(Duration::from_secs(120), child.wait_with_output()).await??;
+            anyhow::ensure!(
+                output.status.success(),
+                "real run failed: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            anyhow::ensure!(
+                String::from_utf8_lossy(&output.stdout).contains('2'),
+                "unexpected answer: {}",
+                String::from_utf8_lossy(&output.stdout)
+            );
+
+            let traces = fs::read_dir(root.join(".uzda/traces"))?.collect::<Result<Vec<_>, _>>()?;
+            anyhow::ensure!(
+                traces.len() == 1,
+                "expected one trace, found {}",
+                traces.len()
+            );
+            let text = fs::read_to_string(traces[0].path())?;
+            let entries = parse_records(&text).map_err(|e| anyhow::anyhow!(e))?;
+            anyhow::ensure!(entries.iter().any(|entry| matches!(entry, Entry::User(UserText::Plain(text)) if text.contains("Count the word error"))), "trace lacks the user request");
+            anyhow::ensure!(
+                entries
+                    .iter()
+                    .any(|entry| matches!(entry, Entry::Call(CallRecord::Structured { name, .. }) if name == "count_terms")),
+                "trace lacks the count_terms call: {text}"
+            );
+            anyhow::ensure!(entries.iter().any(|entry| matches!(entry, Entry::Result(ResultRecord::Structured { ok: true, output, .. }) if output.trim() == "2")), "trace lacks a successful count_terms result: {text}");
+            anyhow::ensure!(
+                entries
+                    .iter()
+                    .any(|entry| matches!(entry, Entry::Model(answer) if answer.contains("2"))),
+                "trace lacks the final model answer: {text}"
+            );
+            Ok(())
+        }
+
         #[test]
         #[ignore = "manual release benchmark"]
         fn benchmark_terminal_renderer() {
