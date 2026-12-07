@@ -4973,6 +4973,12 @@ mod session {
             self
         }
 
+        pub fn stop_handle(&self) -> Option<Stop> {
+            crate::lock(&self.rig.live)
+                .get(&self.trace.id)
+                .map(|handle| handle.stop.clone())
+        }
+
         pub fn channel(&self) -> Arc<Channel> {
             self.output.channel.clone()
         }
@@ -10997,16 +11003,39 @@ async fn run_cli(
     let id = trace.id.clone();
     let session = session::Session::new(make_rig()?, harness, trace, query, None)
         .map_err(|e| format!("session: {e:?}"))?;
+    let stop = session
+        .stop_handle()
+        .ok_or_else(|| "run is not registered".to_string())?;
     let text = (!json).then(session::TextStream::default);
-    let (result, _) = cli::terminal_turn(session, verbose, quiet, text).await?;
+    let turn = cli::terminal_turn(session, verbose, quiet, text);
+    #[cfg(unix)]
+    let (result, signal_code) = {
+        use tokio::signal::unix::{SignalKind, signal};
+        let mut interrupt = signal(SignalKind::interrupt())?;
+        let mut terminate = signal(SignalKind::terminate())?;
+        tokio::pin!(turn);
+        tokio::select! {
+            result = &mut turn => (result?.0, None),
+            _ = interrupt.recv() => {
+                stop.cancel();
+                (turn.await?.0, Some(130))
+            }
+            _ = terminate.recv() => {
+                stop.cancel();
+                (turn.await?.0, Some(143))
+            }
+        }
+    };
+    #[cfg(not(unix))]
+    let (result, signal_code) = (turn.await?.0, None);
     result.text_output?;
     use session::End;
-    let code = match result.end {
+    let code = signal_code.unwrap_or(match result.end {
         End::Answer | End::Finish => 0,
         End::ModelDown | End::TraceError => 1,
         End::Stopped => 130,
         _ => 3,
-    };
+    });
     if json {
         write_stdout(
             format!(
