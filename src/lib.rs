@@ -11451,6 +11451,55 @@ fn pretty_model_error(message: &str) -> String {
     format!("Model error: {detail}")
 }
 
+pub mod engine {
+    use anyhow::{Context, Result};
+    use std::path::Path;
+    use std::sync::Arc;
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum Status {
+        Ok,
+        Failed,
+    }
+
+    pub struct Run {
+        pub trace_id: String,
+        pub trace: crate::trace::Trace,
+        pub status: Status,
+        pub answer: Option<String>,
+        pub turns: u64,
+        pub message: String,
+    }
+
+    pub async fn run(manifest: &Path, query: impl Into<String>) -> Result<Run> {
+        let harness = Arc::new(crate::harness::compile(manifest).context("compile harness")?);
+        let trace = crate::trace::Trace::create()
+            .await
+            .map_err(|e| anyhow::anyhow!("create trace: {e:?}"))?;
+        let trace_id = trace.id.clone();
+        let rig = crate::make_rig().map_err(|e| anyhow::anyhow!("create rig: {e}"))?;
+        let session = crate::session::Session::new(rig, harness, trace, query.into(), None)
+            .map_err(|e| anyhow::anyhow!("create session: {e:?}"))?;
+        let (result, trace) = session.run_with_trace().await;
+        let status = if matches!(
+            result.end,
+            crate::session::End::Answer | crate::session::End::Finish
+        ) {
+            Status::Ok
+        } else {
+            Status::Failed
+        };
+        Ok(Run {
+            trace_id,
+            trace,
+            status,
+            answer: result.answer,
+            turns: result.turns,
+            message: result.message,
+        })
+    }
+}
+
 async fn chat_cli(
     manifest_path: Option<std::path::PathBuf>,
     resume: Option<trace::TraceId>,
