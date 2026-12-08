@@ -1906,6 +1906,11 @@ mod trace {
     }
 
     pub fn traces_dir() -> std::io::Result<PathBuf> {
+        // Additive override for process runners. HOME remains unchanged because
+        // providers and tools may legitimately depend on the user's home.
+        if let Some(dir) = std::env::var_os("UZDA_TRACE_DIR") {
+            return Ok(PathBuf::from(dir));
+        }
         let home = std::env::var("HOME")
             .map_err(|_| std::io::Error::new(std::io::ErrorKind::NotFound, "HOME is not set"))?;
         Ok(PathBuf::from(home).join(".uzda").join("traces"))
@@ -11558,7 +11563,8 @@ async fn run_cli(
                 "{}\n",
                 serde_json::json!({
                     "ok": code == 0, "trace_id": id, "reason": result.end.tag(),
-                    "turns": result.turns, "answer": result.answer, "message": result.message
+                    "turns": result.turns, "steps": result.turns, "answer": result.answer,
+                    "message": result.message, "tokens": serde_json::Value::Null
                 })
             )
             .as_bytes(),

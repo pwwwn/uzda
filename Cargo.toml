@@ -3,6 +3,15 @@ name = "uzda"
 version = "0.0.1"
 edition = "2024"
 
+[features]
+default = []
+manezh = []
+
+[[bin]]
+name = "manezh"
+path = "src/bin/manezh.rs"
+required-features = ["manezh"]
+
 [dependencies]
 tokio = { version = "1.54", features = ["rt-multi-thread", "macros", "net", "signal", "process", "time", "sync", "fs", "io-util"] }
 axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio", "query"] }
@@ -11,7 +20,7 @@ rustls = { version = "0.23", default-features = false, features = ["ring", "std"
 webpki-roots = "1.0"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
-serde-saphyr = { version = "2.2", default-features = false, features = ["include"] }
+serde-saphyr = { version = "2.2", default-features = false, features = ["include", "serialize"] }
 tokio-stream = "0.1"
 anyhow = "1"
 async-stream = "0.3"
