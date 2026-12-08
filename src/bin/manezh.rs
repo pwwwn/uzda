@@ -86,15 +86,16 @@ fn run(path: PathBuf) -> Result<()> {
             change_hash: None,
         },
     )?;
-    let uzda = std::env::var_os("UZDA_BIN")
+    let uzda_bin = std::env::var_os("UZDA_BIN")
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("uzda"));
+    uzda::validate_manifest(&harness).context("validate candidate harness")?;
     let mut total_tokens = 0;
     for t in tasks {
         let dir = state.join("runs").join(format!("c0-{}-1", t.id));
         std::fs::create_dir_all(dir.join("verdicts"))?;
         let (r, trace) = tokio_runtime(manezh::run::execute(
-            &uzda,
+            &uzda_bin,
             &harness,
             &t.input,
             std::time::Duration::from_secs(

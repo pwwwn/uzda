@@ -8,6 +8,10 @@ default = []
 manezh = []
 
 [[bin]]
+name = "uzda"
+path = "src/bin/uzda.rs"
+
+[[bin]]
 name = "manezh"
 path = "src/bin/manezh.rs"
 required-features = ["manezh"]
