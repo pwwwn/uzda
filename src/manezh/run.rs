@@ -12,7 +12,8 @@
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::Instant;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::io::AsyncWriteExt;
 use tokio::process::Command;
 
@@ -151,6 +152,36 @@ pub async fn execute(
     if !output.status.success() && matches!(run.status, RunStatus::Ok) {
         bail!("uzda exited unsuccessfully");
     }
+    Ok((run, trace))
+}
+
+/// Execute through the shared Uzda library. This is the default Manezh path;
+/// the subprocess runner remains available for process isolation and compatibility.
+pub async fn execute_in_process(
+    target: &Path,
+    input: &str,
+    timeout: Duration,
+) -> Result<(Run, String)> {
+    let started = Instant::now();
+    let result = tokio::time::timeout(timeout, uzda::engine::run(target, input.to_owned()))
+        .await
+        .map_err(|_| anyhow::anyhow!("timeout"))??;
+    let trace_path = uzda::trace::trace_path(&result.trace_id)
+        .map_err(|e| anyhow::anyhow!("locate trace: {e:?}"))?;
+    let trace = tokio::fs::read_to_string(&trace_path)
+        .await
+        .with_context(|| format!("read trace {}", trace_path.display()))?;
+    let run = Run {
+        status: match result.status {
+            uzda::engine::Status::Ok => RunStatus::Ok,
+            uzda::engine::Status::Failed => RunStatus::Failed,
+        },
+        answer: result.answer,
+        steps: Some(result.turns),
+        tokens: None,
+        wall: started.elapsed().as_secs_f64(),
+        reason: (result.status == uzda::engine::Status::Failed).then_some(result.message),
+    };
     Ok((run, trace))
 }
 

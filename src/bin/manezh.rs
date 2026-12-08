@@ -86,6 +86,8 @@ fn run(path: PathBuf) -> Result<()> {
             change_hash: None,
         },
     )?;
+    let subprocess =
+        std::env::var_os("MANEZH_EXECUTOR").as_deref() == Some(std::ffi::OsStr::new("subprocess"));
     let uzda_bin = std::env::var_os("UZDA_BIN")
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("uzda"));
@@ -94,14 +96,14 @@ fn run(path: PathBuf) -> Result<()> {
     for t in tasks {
         let dir = state.join("runs").join(format!("c0-{}-1", t.id));
         std::fs::create_dir_all(dir.join("verdicts"))?;
-        let (r, trace) = tokio_runtime(manezh::run::execute(
-            &uzda_bin,
-            &harness,
-            &t.input,
-            std::time::Duration::from_secs(
-                t.budget.as_ref().and_then(|b| b.wall).unwrap_or(300.0) as u64
-            ),
-        ))?;
+        let timeout = std::time::Duration::from_secs(
+            t.budget.as_ref().and_then(|b| b.wall).unwrap_or(300.0) as u64,
+        );
+        let (r, trace) = if subprocess {
+            tokio_runtime(manezh::run::execute(&uzda_bin, &harness, &t.input, timeout))?
+        } else {
+            tokio_runtime(manezh::run::execute_in_process(&harness, &t.input, timeout))?
+        };
         std::fs::write(dir.join("trace.yaml"), &trace)?;
         std::fs::write(dir.join("usage.yaml"), serde_saphyr::to_string(&r)?)?;
         if let Some(n) = r.tokens {
