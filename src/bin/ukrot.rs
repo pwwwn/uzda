@@ -1,12 +1,12 @@
-#[path = "../manezh/mod.rs"]
-mod manezh;
+#[path = "../ukrot/mod.rs"]
+mod ukrot;
 use anyhow::{Context, Result, bail};
-use manezh::{
+use std::path::{Path, PathBuf};
+use ukrot::{
     journal::{Event, Usage},
     lock::Lock,
     plan::Plan,
 };
-use std::path::{Path, PathBuf};
 fn ts() -> String {
     format!("{:?}", std::time::SystemTime::now())
 }
@@ -17,41 +17,41 @@ fn main() -> Result<()> {
         "run" => run(a
             .next()
             .map(PathBuf::from)
-            .unwrap_or_else(|| PathBuf::from("manezh.yaml"))),
-        "grow" => bail!("grow is not implemented in this contract migration; use manezh run"),
+            .unwrap_or_else(|| PathBuf::from("ukrot.yaml"))),
+        "grow" => bail!("grow is not implemented in this contract migration; use ukrot run"),
         "resume" => run(a
             .next()
             .map(PathBuf::from)
-            .unwrap_or_else(|| PathBuf::from("manezh.yaml"))),
+            .unwrap_or_else(|| PathBuf::from("ukrot.yaml"))),
         "show" => show(
             a.next()
                 .map(PathBuf::from)
-                .unwrap_or_else(|| PathBuf::from("manezh.yaml")),
+                .unwrap_or_else(|| PathBuf::from("ukrot.yaml")),
         ),
         "reindex" => {
             let p = workspace(a.next().map(PathBuf::from).as_deref())?;
-            println!("reindexed {} events", manezh::index::reindex(&p)?);
+            println!("reindexed {} events", ukrot::index::reindex(&p)?);
             Ok(())
         }
         "validate" => {
             Plan::load(
                 &a.next()
                     .map(PathBuf::from)
-                    .unwrap_or_else(|| PathBuf::from("manezh.yaml")),
+                    .unwrap_or_else(|| PathBuf::from("ukrot.yaml")),
             )?;
             println!("valid");
             Ok(())
         }
         "help" | "--help" | "-h" => {
-            println!("manezh run|grow|show|resume|reindex|validate [manezh.yaml]");
+            println!("ukrot run|grow|show|resume|reindex|validate [ukrot.yaml]");
             Ok(())
         }
         x => bail!("unknown command {x}"),
     }
 }
 fn workspace(plan: Option<&Path>) -> Result<PathBuf> {
-    let p = plan.unwrap_or(Path::new("manezh.yaml"));
-    Ok(p.parent().unwrap_or(Path::new(".")).join(".manezh"))
+    let p = plan.unwrap_or(Path::new("ukrot.yaml"));
+    Ok(p.parent().unwrap_or(Path::new(".")).join(".ukrot"))
 }
 fn run(path: PathBuf) -> Result<()> {
     let (p, root) = Plan::load(&path)?;
@@ -66,7 +66,7 @@ fn run(path: PathBuf) -> Result<()> {
     let tasks = p.tasks(&root, names)?;
     let harness = p.harness_path(&root, "base")?;
     let journal = state.join("journal.yaml");
-    manezh::journal::append(
+    ukrot::journal::append(
         &journal,
         &Event::Start {
             ts: ts(),
@@ -76,11 +76,11 @@ fn run(path: PathBuf) -> Result<()> {
         },
     )?;
     let candidate_hash = hash_file(&harness)?;
-    manezh::journal::append(
+    ukrot::journal::append(
         &journal,
         &Event::Candidate {
             ts: ts(),
-            id: "c0".into(),
+            id: "baseline".into(),
             parent: None,
             way: "baseline".into(),
             target_hash: candidate_hash.clone(),
@@ -93,25 +93,38 @@ fn run(path: PathBuf) -> Result<()> {
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("uzda"));
     uzda::validate_manifest(&harness).context("validate candidate harness")?;
-    let mut total_tokens = 0;
+    let mut total_tokens: Option<u64> = Some(0);
+    let mut passed_tasks = 0u64;
+    let mut total_tasks = 0u64;
+    let versions = state.join("versions").join("baseline");
+    std::fs::create_dir_all(&versions)?;
+    std::fs::write(
+        versions.join("version.yaml"),
+        format!(
+            "name: baseline\nparent: null\nchange: initial harness\nstatus: measured\ncreated: {}\n",
+            ts()
+        ),
+    )?;
     for t in tasks {
-        let key = manezh::cache::job_key(&candidate_hash, "train+select", &t.id, &t.input, 1);
-        manezh::cache::validate_key(&key)?;
+        total_tasks += 1;
+        let task_key = format!("{}/{}", t.dataset, t.id);
+        let key = ukrot::cache::job_key(&candidate_hash, "train+select", &task_key, &t.input, 1);
+        ukrot::cache::validate_key(&key)?;
         let dir = key.dir(&state.join("jobs"));
         let cached = dir.join("trace.yaml").is_file() && dir.join("usage.yaml").is_file();
         let timeout = std::time::Duration::from_secs(
             t.budget.as_ref().and_then(|b| b.wall).unwrap_or(300.0) as u64,
         );
         let (r, trace) = if cached {
-            let r: manezh::run::Run =
+            let r: ukrot::run::Run =
                 serde_saphyr::from_str(&std::fs::read_to_string(dir.join("usage.yaml"))?)?;
             let trace = std::fs::read_to_string(dir.join("trace.yaml"))?;
             (r, trace)
         } else {
             let (r, trace) = if subprocess {
-                tokio_runtime(manezh::run::execute(&uzda_bin, &harness, &t.input, timeout))?
+                tokio_runtime(ukrot::run::execute(&uzda_bin, &harness, &t.input, timeout))?
             } else {
-                tokio_runtime(manezh::run::execute_in_process(&harness, &t.input, timeout))?
+                tokio_runtime(ukrot::run::execute_in_process(&harness, &t.input, timeout))?
             };
             let temp = state
                 .join("jobs")
@@ -119,19 +132,21 @@ fn run(path: PathBuf) -> Result<()> {
             std::fs::create_dir_all(temp.join("verdicts"))?;
             std::fs::write(temp.join("trace.yaml"), &trace)?;
             std::fs::write(temp.join("usage.yaml"), serde_saphyr::to_string(&r)?)?;
-            manezh::cache::commit_dir(&temp, &dir)?;
+            ukrot::cache::commit_dir(&temp, &dir)?;
             (r, trace)
         };
         std::fs::create_dir_all(dir.join("verdicts"))?;
         if let Some(n) = r.tokens {
-            total_tokens += n;
+            *total_tokens.get_or_insert(0) += n;
+        } else {
+            total_tokens = None;
         }
-        manezh::journal::append(
+        ukrot::journal::append(
             &journal,
             &Event::Run {
                 ts: ts(),
-                candidate: "c0".into(),
-                task: t.id.clone(),
+                candidate: "baseline".into(),
+                task: task_key.clone(),
                 seed: 1,
                 status: format!("{:?}", r.status),
                 usage: Usage {
@@ -141,9 +156,10 @@ fn run(path: PathBuf) -> Result<()> {
                 },
             },
         )?;
+        let mut task_passed = None;
         for c in &p.calcs {
-            if let Some(score) = manezh::calc::score(
-                &manezh::calc::Calc {
+            if let Some(score) = ukrot::calc::score(
+                &ukrot::calc::Calc {
                     name: c.name.clone(),
                     probe: c.probe.clone(),
                     field: c.field.clone(),
@@ -153,9 +169,12 @@ fn run(path: PathBuf) -> Result<()> {
                 &trace,
             )? {
                 let passed = score >= 1.0;
-                let v = manezh::verdict::Verdict::new(
-                    "c0",
-                    &t.id,
+                if c.name == "accuracy" || task_passed.is_none() {
+                    task_passed = Some(passed);
+                }
+                let v = ukrot::verdict::Verdict::new(
+                    "baseline",
+                    &task_key,
                     1,
                     &c.name,
                     score,
@@ -166,12 +185,12 @@ fn run(path: PathBuf) -> Result<()> {
                     dir.join("verdicts").join(format!("{}.yaml", c.name)),
                     serde_saphyr::to_string(&v)?,
                 )?;
-                manezh::journal::append(
+                ukrot::journal::append(
                     &journal,
                     &Event::Score {
                         ts: ts(),
-                        candidate: "c0".into(),
-                        task: t.id.clone(),
+                        candidate: "baseline".into(),
+                        task: task_key.clone(),
                         seed: 1,
                         metric: c.name.clone(),
                         score,
@@ -180,27 +199,49 @@ fn run(path: PathBuf) -> Result<()> {
                 )?;
             }
         }
+        let passed = task_passed.unwrap_or(matches!(r.status, ukrot::run::RunStatus::Ok));
+        if passed {
+            passed_tasks += 1;
+        }
+        if passed {
+            println!("✓ {} passed", t.id);
+        } else {
+            println!("✗ {} failed", t.id);
+            if let Some(expected) = t.expected.as_ref() {
+                println!("  expected: {}", display_value(expected));
+            }
+            if let Some(answer) = r.answer.as_deref() {
+                println!("  got:      {}", display_text(answer));
+            }
+        }
     }
-    std::fs::write(state.join("best.yaml"), "candidate: c0\n")?;
-    manezh::journal::append(
+    std::fs::write(state.join("best.yaml"), "version: baseline\n")?;
+    ukrot::journal::append(
         &journal,
         &Event::Best {
             ts: ts(),
-            candidate: "c0".into(),
+            candidate: "baseline".into(),
             previous: None,
         },
     )?;
-    manezh::journal::append(
+    ukrot::journal::append(
         &journal,
         &Event::Done {
             ts: ts(),
-            best: Some("c0".into()),
-            total_runs: 1,
+            best: Some("baseline".into()),
+            total_runs: total_tasks,
             total_tokens,
             total_time: 0.0,
         },
     )?;
-    println!("baseline c0 complete");
+    let accuracy = if total_tasks == 0 {
+        0.0
+    } else {
+        passed_tasks as f64 / total_tasks as f64
+    };
+    println!(
+        "\nbaseline\n  accuracy: {accuracy:.2} ({passed_tasks}/{total_tasks})\n  cost: unknown\n"
+    );
     Ok(())
 }
 fn tokio_runtime<F, T>(f: F) -> Result<T>
@@ -213,12 +254,30 @@ where
         .block_on(f)
 }
 fn hash_file(p: &Path) -> Result<String> {
-    manezh::hash::file(p)
+    ukrot::hash::file(p)
+}
+
+fn display_value(value: &serde_json::Value) -> String {
+    match value {
+        serde_json::Value::String(text) => text.clone(),
+        other => other.to_string(),
+    }
+}
+
+fn display_text(text: &str) -> String {
+    const LIMIT: usize = 240;
+    let normalized = text.trim().replace('\n', "\\n");
+    if normalized.chars().count() <= LIMIT {
+        normalized
+    } else {
+        let prefix: String = normalized.chars().take(LIMIT).collect();
+        format!("{prefix}…")
+    }
 }
 fn show(path: PathBuf) -> Result<()> {
     let state = workspace(Some(&path))?;
-    for e in manezh::journal::read(&state.join("journal.yaml"))? {
-        if let manezh::journal::Event::Score {
+    for e in ukrot::journal::read(&state.join("journal.yaml"))? {
+        if let ukrot::journal::Event::Score {
             candidate,
             task,
             metric,

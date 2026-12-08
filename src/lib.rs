@@ -475,7 +475,7 @@ pub mod manifest {
         #[serde(default)]
         pub stages: Vec<StageDef>,
         #[serde(default)]
-        pub limits: Limits,
+        pub budget: Limits,
         #[serde(default)]
         pub params: Option<ParamsSpec>,
     }
@@ -2182,7 +2182,7 @@ pub mod harness {
         pub key: String,
         #[allow(dead_code)]
         pub params: ModelParams,
-        pub limits: crate::manifest::Limits,
+        pub budget: crate::manifest::Limits,
         pub start: String,
         pub stages: HashMap<String, Stage>,
     }
@@ -2583,7 +2583,7 @@ pub mod harness {
             model: default_id.to_owned(),
             key: std::env::var("UZDA_API_KEY").unwrap_or_default(),
             params: default_params.clone(),
-            limits: m.limits,
+            budget: m.budget,
             start: list[0].name.clone(),
             stages,
         })
@@ -2876,8 +2876,8 @@ pub mod harness {
             assert_eq!(minimal.model, "default");
             assert_eq!(minimal.params.reasoning, None);
             assert!(minimal.params.temperature.is_none());
-            assert_eq!(minimal.limits.turns, 30);
-            assert_eq!(minimal.limits.time, None);
+            assert_eq!(minimal.budget.turns, 30);
+            assert_eq!(minimal.budget.time, None);
             let default = &minimal.stages["default"];
             assert_eq!(default.schemas.len(), 0);
             assert!(
@@ -2886,7 +2886,7 @@ pub mod harness {
 
             let h = build(
                 serde_saphyr::from_str(
-                    "model: {url: 'https://localhost/v1/', name: local, reasoning: false}\nparams: {temperature: 1.5, top_p: 0.5, seed: -2, max_tokens: 32}\nprompts:\n  - {name: z, text: First prompt.}\n  - {name: a, text: Second prompt., policy: pin}\ncmds:\n  - {name: z, run: 'printf hello'}\n  - {name: a, run: sh, timeout: 500ms, shell: true}\nlimits: {turns: 4, time: 12}\n",
+                    "model: {url: 'https://localhost/v1/', name: local, reasoning: false}\nparams: {temperature: 1.5, top_p: 0.5, seed: -2, max_tokens: 32}\nprompts:\n  - {name: z, text: First prompt.}\n  - {name: a, text: Second prompt., policy: pin}\ncmds:\n  - {name: z, run: 'printf hello'}\n  - {name: a, run: sh, timeout: 500ms, shell: true}\nbudget: {turns: 4, time: 12}\n",
                 )?,
                 PathBuf::new(),
             )?;
@@ -2908,8 +2908,8 @@ pub mod harness {
             assert_eq!(h.params.top_p, Some(0.5));
             assert_eq!(h.params.seed, Some(-2));
             assert_eq!(h.params.max_tokens, Some(32));
-            assert_eq!(h.limits.turns, 4);
-            assert_eq!(h.limits.time, Some(12));
+            assert_eq!(h.budget.turns, 4);
+            assert_eq!(h.budget.time, Some(12));
             Ok(())
         }
 
@@ -2958,7 +2958,7 @@ pub mod harness {
                     "stages: [{name: a, desc: Here, history: {percent: 101}}]\n",
                     "stages[a].history.percent",
                 ),
-                ("limits: {time: forever}\n", "time"),
+                ("budget: {time: forever}\n", "time"),
             ] {
                 let manifest = format!("model:\n  url: http://localhost/v1\n{extra}");
                 let result = serde_saphyr::from_str(&manifest)
@@ -3164,7 +3164,7 @@ pub mod harness {
                         finish: true,
                     },
                 ],
-                limits: Limits::default(),
+                budget: Limits::default(),
             };
             let h = build(manifest, dir.clone()).unwrap();
             for stage in h.stages.values() {
@@ -4437,7 +4437,7 @@ mod model {
                 model: "m".into(),
                 key: String::new(),
                 params,
-                limits: Default::default(),
+                budget: Default::default(),
                 start: "s".into(),
                 stages: HashMap::new(),
             }
@@ -4943,7 +4943,7 @@ mod session {
                 harness.stages.contains_key(name)
             });
             let deadline = harness
-                .limits
+                .budget
                 .time
                 .and_then(|s| Instant::now().checked_add(Duration::from_secs(s)));
             {
@@ -5189,11 +5189,11 @@ mod session {
             if self.stop.is_set() {
                 return Some(End::Stopped);
             }
-            if self.turns >= self.harness.limits.turns {
-                return Some(End::TurnLimit(self.harness.limits.turns));
+            if self.turns >= self.harness.budget.turns {
+                return Some(End::TurnLimit(self.harness.budget.turns));
             }
             if self.deadline.is_some_and(|d| Instant::now() >= d) {
-                return Some(End::TimeLimit(self.harness.limits.time.unwrap_or_default()));
+                return Some(End::TimeLimit(self.harness.budget.time.unwrap_or_default()));
             }
             None
         }
@@ -5337,7 +5337,7 @@ mod session {
                             return End::Stopped;
                         }
                         if self.deadline.is_some_and(|d| Instant::now() >= d) {
-                            return End::TimeLimit(self.harness.limits.time.unwrap_or_default());
+                            return End::TimeLimit(self.harness.budget.time.unwrap_or_default());
                         }
                         self.errors += 1;
                         if first_model_error.is_none() && Self::retryable_model_error(&e) {
@@ -5383,7 +5383,7 @@ mod session {
                                     Some(deadline) => tokio::time::sleep_until(deadline.into()).await,
                                     None => std::future::pending::<()>().await,
                                 }
-                            } => return End::TimeLimit(self.harness.limits.time.unwrap_or_default()),
+                            } => return End::TimeLimit(self.harness.budget.time.unwrap_or_default()),
                         }
                         continue;
                     }
@@ -6029,7 +6029,7 @@ mod session {
                 model: String::new(),
                 key: String::new(),
                 params: Default::default(),
-                limits: Default::default(),
+                budget: Default::default(),
                 start: "a".into(),
                 stages: HashMap::from([
                     ("a".into(), stage(vec!["b".into(), "c".into()])),
@@ -6273,7 +6273,7 @@ mod session {
             ))
             .await;
             fixture.write("manifest.yaml", &format!(
-                "model: {{url: {}}}\nskills:\n  - name: review\n    instr: !file review.md\nlimits: {{turns: 1}}\n",
+                "model: {{url: {}}}\nskills:\n  - name: review\n    instr: !file review.md\nbudget: {{turns: 1}}\n",
                 endpoint.trim_end_matches("/chat/completions")
             ))?;
             fixture.write(
@@ -6658,7 +6658,7 @@ mod session {
             .await;
             let dir = ManifestFixture::new()?;
             let manifest = format!(
-                "model: {{url: {}}}\ncmds: [{{name: pause, run: 'sleep 10', timeout: 50ms}}]\nlimits: {{turns: 1}}\n",
+                "model: {{url: {}}}\ncmds: [{{name: pause, run: 'sleep 10', timeout: 50ms}}]\nbudget: {{turns: 1}}\n",
                 endpoint.trim_end_matches("/chat/completions")
             );
             dir.write("manifest.yaml", &manifest)?;
@@ -6908,7 +6908,7 @@ mod session {
                 model: "m".into(),
                 key: String::new(),
                 params: Default::default(),
-                limits: Default::default(),
+                budget: Default::default(),
                 start: "a".into(),
                 stages: HashMap::from([("a".into(), stage)]),
             });
@@ -7007,7 +7007,7 @@ mod session {
                 model: String::new(),
                 key: String::new(),
                 params: Default::default(),
-                limits: Default::default(),
+                budget: Default::default(),
                 start: "default".into(),
                 stages: HashMap::from([("default".into(), stage)]),
             });
@@ -7127,7 +7127,7 @@ mod session {
                 model: String::new(),
                 key: String::new(),
                 params: Default::default(),
-                limits: Default::default(),
+                budget: Default::default(),
                 start: "default".into(),
                 stages: HashMap::from([("default".into(), stage)]),
             });
@@ -7220,7 +7220,7 @@ mod session {
                 model: String::new(),
                 key: String::new(),
                 params: Default::default(),
-                limits: Default::default(),
+                budget: Default::default(),
                 start: "default".into(),
                 stages: HashMap::from([
                     ("default".into(), stage),
@@ -7659,10 +7659,6 @@ mod session {
 }
 
 // ===== api =====
-mod assets {
-    include!(concat!(env!("OUT_DIR"), "/assets.rs"));
-}
-
 mod api {
     use crate::budget::{CONNECT_TIMEOUT, LISTING_TTL, MAX_QUERY, MODEL_SLOTS, TRACES};
     use crate::fail::{self, Error};
@@ -8107,12 +8103,27 @@ mod api {
         ]))))
     }
 
-    pub async fn mathjax(UrlPath(path): UrlPath<String>) -> fail::Result<Response> {
-        let bytes = crate::assets::asset(&path).ok_or(Error::NotFound)?;
+    pub async fn mathjax(
+        State(app): State<App>,
+        UrlPath(path): UrlPath<String>,
+    ) -> fail::Result<Response> {
+        let root = app.root.join("assets/mathjax-3.2.2");
+        let file = root.join(&path);
+        let file = tokio::fs::canonicalize(&file)
+            .await
+            .map_err(|_| Error::NotFound)?;
+        if !file.starts_with(&root) || !file.is_file() {
+            return Err(Error::NotFound);
+        }
+        let bytes = tokio::fs::read(&file).await.map_err(|_| Error::NotFound)?;
         let content_type = if path.ends_with(".js") {
             "application/javascript"
-        } else if path.ends_with(".woff") {
+        } else if path.ends_with(".woff") || path.ends_with(".woff2") {
             "font/woff"
+        } else if path.ends_with(".css") {
+            "text/css"
+        } else if path.ends_with(".json") {
+            "application/json"
         } else {
             "application/octet-stream"
         };
@@ -11178,7 +11189,7 @@ stages:
     calls: [write_file, cargo_check, cargo_test]
     history: {percent: 30}
     finish: true
-limits: {turns: 30, time: 300}
+budget: {turns: 30, time: 300}
 "#,
             )?;
             let query = "Create and verify the Rust CLI now. Use all required tools and keep iterating on failures.";
@@ -11760,7 +11771,7 @@ mod tests {
             model: String::new(),
             key: String::new(),
             params: Default::default(),
-            limits: Default::default(),
+            budget: Default::default(),
             start: "plan".into(),
             stages: HashMap::from([("plan".into(), stage()), ("execute".into(), stage())]),
         };
@@ -11814,7 +11825,7 @@ mod tests {
             model: String::new(),
             key: String::new(),
             params: Default::default(),
-            limits: Default::default(),
+            budget: Default::default(),
             start: "default".into(),
             stages: HashMap::from([("default".into(), stage)]),
         });

@@ -71,4 +71,4 @@ stages:
     desc: Write the verified answer with citations and a limitation.
     prompt: [report]
 
-limits: {turns: 8, time: 90}
+budget: {turns: 8, time: 90}

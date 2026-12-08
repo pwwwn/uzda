@@ -45,4 +45,4 @@ stages:
     prompt: [report_steps]
     calls: [validate_report]
 
-limits: {turns: 6, time: 120}
+budget: {turns: 6, time: 120}

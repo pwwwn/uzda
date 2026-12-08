@@ -40,6 +40,8 @@ pub struct Dataset {
 #[serde(deny_unknown_fields)]
 pub struct Task {
     pub id: String,
+    #[serde(skip)]
+    pub dataset: String,
     pub input: String,
     #[serde(default)]
     pub expected: Option<Value>,
@@ -139,7 +141,7 @@ pub struct Budget {
 impl Plan {
     pub fn load(path: &Path) -> Result<(Self, PathBuf)> {
         let text = std::fs::read_to_string(path).with_context(|| path.display().to_string())?;
-        let plan: Self = serde_saphyr::from_str(&text).context("parse manezh manifest")?;
+        let plan: Self = serde_saphyr::from_str(&text).context("parse ukrot manifest")?;
         let root = path.parent().unwrap_or(Path::new(".")).canonicalize()?;
         plan.validate(&root)?;
         Ok((plan, root))
@@ -169,7 +171,7 @@ impl Plan {
             }
         }
         if self.budget.runs == Some(0) || self.budget.tokens == Some(0) {
-            bail!("budget limits must be positive")
+            bail!("budget budget must be positive")
         }
         Ok(())
     }
@@ -194,12 +196,16 @@ impl Plan {
             let text = std::fs::read_to_string(root.join(&ds.path))?;
             let mut tasks: Vec<Task> =
                 serde_saphyr::from_str(&text).with_context(|| ds.path.display().to_string())?;
+            for task in &mut tasks {
+                task.dataset.clone_from(&ds.name);
+            }
             out.append(&mut tasks);
         }
         let mut ids = std::collections::BTreeSet::new();
         for t in &out {
-            if !ids.insert(&t.id) {
-                bail!("duplicate task {}", t.id)
+            let key = format!("{}/{}", t.dataset, t.id);
+            if !ids.insert(key.clone()) {
+                bail!("duplicate task {}", key)
             }
         }
         if out.is_empty() {

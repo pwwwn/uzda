@@ -45,4 +45,4 @@ stages:
     calls: [write_file, cargo_check, cargo_test]
     history: {percent: 40}
 
-limits: {turns: 30, time: 300}
+budget: {turns: 30, time: 300}

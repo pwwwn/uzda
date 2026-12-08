@@ -91,7 +91,7 @@ pub enum Event {
         ts: String,
         best: Option<String>,
         total_runs: u64,
-        total_tokens: u64,
+        total_tokens: Option<u64>,
         total_time: f64,
     },
 }

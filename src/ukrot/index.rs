@@ -1,4 +1,4 @@
-use crate::manezh::journal;
+use crate::ukrot::journal;
 use anyhow::Result;
 use std::path::Path;
 pub fn reindex(root: &Path) -> Result<usize> {

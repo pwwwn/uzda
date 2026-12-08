@@ -2,7 +2,7 @@
 
 **A small AI agent harness runtime, configured in YAML and built as a Rust binary.**
 
-Uzda runs a model in a harness: a set of instructions, tools, skills, stages, and limits. It connects to a streaming OpenAI-compatible endpoint, executes configured tools, records a trace, and streams events to clients. [Sedlo](assets/sedlo.html) is the included web interface.
+Uzda runs a model in a harness: a set of instructions, tools, skills, stages, and budget. It connects to a streaming OpenAI-compatible endpoint, executes configured tools, records a trace, and streams events to clients. [Sedlo](assets/sedlo.html) is the included web interface.
 
 Uzda is an early-stage agent constructor and runtime—not a model, a sandbox, or a hosted service. It is designed to keep agent configuration inspectable and execution understandable without requiring a database or orchestration platform.
 
@@ -10,7 +10,7 @@ Uzda is an early-stage agent constructor and runtime—not a model, a sandbox, o
 
 An agent needs more than a prompt. It needs a way to use tools, carry context, work through stages, and show what happened. Uzda puts those parts in a declarative harness instead of hiding them in application code.
 
-- **Configuration over scaffolding.** Define prompts, tools, skills, stages, and limits in YAML; keep instructions in ordinary files.
+- **Configuration over scaffolding.** Define prompts, tools, skills, stages, and budget in YAML; keep instructions in ordinary files.
 - **A small runtime.** Run a single Rust executable. A model endpoint and any configured external tools remain separate dependencies.
 - **Visible execution.** Stream responses and tool events over SSE, inspect YAML traces, and resume a conversation by trace ID.
 - **Composable tools.** Use existing command-line programs rather than building every capability into the runtime.
@@ -192,7 +192,7 @@ stages:
     desc: Review and answer.
     prompt: [base]
 
-limits:
+budget:
   turns: 30
   time: 120
 ```
@@ -230,7 +230,7 @@ trace never resolves tags.
 A `messages` entry can also be an inline trace sequence. Merely declaring a
 source does not send it to the model. Select it with a stage's `history.use`.
 `overlay` (default) puts the source before live history; `replace` sends only the source, excluding the current
-user message. `turns` limits the selected records and `percent` the character
+user message. `turns` budget the selected records and `percent` the character
 budget. The history shortcuts are `full`, `brief` (last 10 records), and
 `none` (from the last user record onward).
 
@@ -244,7 +244,7 @@ If `stages` is omitted, Uzda creates a default stage containing the configured p
 | `skills` | Required `instr` path and optional `desc`; exposed as tool calls in selected stages. |
 | `stages` | Required `desc`; optional `prompt`, `calls`, `skills`, `model`, `params`, `next`, `history`, and `finish` (default true). |
 | `messages` / `history` | Named history files and stage history selection. |
-| `limits` | Maximum model turns (default 30) and optional session time in seconds (unset by default). |
+| `budget` | Maximum model turns (default 30) and optional session time in seconds (unset by default). |
 
 Command schemas are separate standard JSON Schema YAML files. Execution templates belong to `cmds[].run`; `{parameter}` placeholders are replaced after model arguments are validated. Without a schema, a command accepts one terminal-like argument string. `shell: true` enables shell interpretation and cannot be combined with a schema.
 

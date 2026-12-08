@@ -11,7 +11,7 @@ impl Lock {
         let file = match OpenOptions::new().write(true).create_new(true).open(&path) {
             Ok(f) => f,
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-                bail!("manezh is already running: {}", path.display())
+                bail!("ukrot is already running: {}", path.display())
             }
             Err(e) => return Err(e.into()),
         };

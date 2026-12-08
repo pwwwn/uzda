@@ -45,4 +45,4 @@ stages:
     prompt: [draft_steps]
     calls: [validate_document]
 
-limits: {turns: 6, time: 120}
+budget: {turns: 6, time: 120}

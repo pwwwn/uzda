@@ -15,4 +15,4 @@ stages:
     model: precise
     prompt: [brief]
 
-limits: {turns: 8, time: 90}
+budget: {turns: 8, time: 90}

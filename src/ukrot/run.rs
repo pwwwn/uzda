@@ -61,7 +61,7 @@ fn trace_dir() -> Result<PathBuf> {
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_nanos();
-    let dir = std::env::temp_dir().join(format!("uzda-manezh-v1-{}-{stamp}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("uzda-ukrot-v1-{}-{stamp}", std::process::id()));
     std::fs::create_dir(&dir)
         .with_context(|| format!("create trace directory {}", dir.display()))?;
     Ok(dir)

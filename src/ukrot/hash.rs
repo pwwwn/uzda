@@ -19,7 +19,7 @@ mod tests {
     use super::*;
     #[test]
     fn known_digest() {
-        let p = std::env::temp_dir().join(format!("manezh-hash-{}", std::process::id()));
+        let p = std::env::temp_dir().join(format!("ukrot-hash-{}", std::process::id()));
         std::fs::write(&p, b"abc").unwrap();
         assert_eq!(
             file(&p).unwrap(),

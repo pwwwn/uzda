@@ -2,7 +2,7 @@ use anyhow::{Context, Result, bail};
 use ring::digest::{SHA256, digest};
 use std::path::{Path, PathBuf};
 
-pub const PROTOCOL_VERSION: &str = "manezh-job-v1";
+pub const PROTOCOL_VERSION: &str = "ukrot-job-v1";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct JobKey(pub String);

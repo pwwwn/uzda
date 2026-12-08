@@ -5,16 +5,16 @@ edition = "2024"
 
 [features]
 default = []
-manezh = []
+ukrot = []
 
 [[bin]]
 name = "uzda"
 path = "src/bin/uzda.rs"
 
 [[bin]]
-name = "manezh"
-path = "src/bin/manezh.rs"
-required-features = ["manezh"]
+name = "ukrot"
+path = "src/bin/ukrot.rs"
+required-features = ["ukrot"]
 
 [dependencies]
 tokio = { version = "1.54", features = ["rt-multi-thread", "macros", "net", "signal", "process", "time", "sync", "fs", "io-util"] }
@@ -35,3 +35,13 @@ lto = "fat"
 codegen-units = 1
 panic = "unwind"
 strip = true
+
+# Smallest standalone binary. This keeps the default release profile's
+# unwinding behavior for compatibility while allowing embedded deployments to
+# opt into size-first code generation explicitly:
+#   cargo build --profile tiny --bin uzda
+[profile.tiny]
+inherits = "release"
+opt-level = "z"
+panic = "abort"
+strip = "symbols"

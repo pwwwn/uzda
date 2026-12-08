@@ -1,4 +1,4 @@
-use crate::manezh::plan::GateSpec;
+use crate::ukrot::plan::GateSpec;
 use anyhow::{Result, bail};
 #[derive(Debug, Clone, PartialEq)]
 pub struct Verdict {

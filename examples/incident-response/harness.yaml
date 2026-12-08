@@ -63,4 +63,4 @@ stages:
     desc: Write a short evidence-based diagnosis without taking action.
     prompt: [report]
 
-limits: {turns: 8, time: 90}
+budget: {turns: 8, time: 90}
