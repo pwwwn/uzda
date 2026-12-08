@@ -1,0 +1,48 @@
+# Try: Build, repair, and test a small Rust CLI in a real workspace.
+url: http://localhost:9931/v1
+models:
+  - name: coding
+    id: default
+    params: {temperature: 0, reasoning: false}
+
+prompts:
+  - name: build
+    text: |
+      You are operating a real Rust workspace through tools. Build a small useful Rust CLI project named rust-e2e in rust-workspace/.
+      The program reads one line from stdin, counts whitespace-separated words, and prints exactly `words: N`.
+      Implement count_words(text: &str) -> usize as `text.split_whitespace().count()`. No third-party crates.
+      Files to create with write_file, passing args {"path": "...", "content": "..."}, one call per file:
+      - rust-workspace/Cargo.toml with [package] name = "rust-e2e", edition = "2021", and both a lib and a bin.
+      - rust-workspace/src/lib.rs: pub fn count_words(text: &str) -> usize { text.split_whitespace().count() }
+      - rust-workspace/src/main.rs: read stdin with std::io::read_to_string(std::io::stdin()), call count_words, print "words: {n}".
+      - rust-workspace/tests/cli.rs: #[test] fn test_count_words() that asserts count_words("hello there world") == 3.
+      Then run cargo_check. If it reports an error, read the diagnostics and repair files with write_file.
+      When cargo_check succeeds, run cargo_test and repair any failing test. cargo_test must exit 0.
+      Do not claim success from your own reasoning; rely on the cargo_test result.
+      Keep it minimal and dependency-free.
+
+cmds:
+  - name: write_file
+    desc: >-
+      Write or repair one file in the generated Rust workspace. Call with args {"path": "<one of Cargo.toml, src/lib.rs, src/main.rs, tests/cli.rs>", "content": "<full file text>"}.
+    run: >-
+      python3 -c 'import json,pathlib,sys; a=json.loads(sys.argv[1]); rel=a["path"]; allowed={"Cargo.toml","src/lib.rs","src/main.rs","tests/cli.rs"}; assert rel in allowed and ".." not in pathlib.Path(rel).parts and not pathlib.Path(rel).is_absolute(), "not an allowed project file"; p=pathlib.Path("rust-workspace")/rel; p.parent.mkdir(parents=True,exist_ok=True); p.write_text(a["content"],encoding="utf-8"); print("wrote "+rel)' {args}
+    timeout: 10s
+  - name: cargo_check
+    desc: Check the generated Rust project and return compiler diagnostics. Call with {}.
+    run: sh -c 'cd rust-workspace && cargo check'
+    timeout: 60s
+  - name: cargo_test
+    desc: Run the generated Rust project's tests. Call with {}.
+    run: sh -c 'cd rust-workspace && cargo test'
+    timeout: 60s
+
+stages:
+  - name: build
+    desc: Build, repair, and test a Rust CLI in a real workspace.
+    model: coding
+    prompt: [build]
+    calls: [write_file, cargo_check, cargo_test]
+    history: {percent: 40}
+
+limits: {turns: 30, time: 300}

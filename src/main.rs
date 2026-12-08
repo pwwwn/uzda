@@ -929,7 +929,7 @@ mod manifest {
     }
 
     fn default_finish() -> bool {
-        true
+        false
     }
 
     #[derive(Deserialize)]
@@ -1455,14 +1455,30 @@ mod trace {
                     Entry::User(_) | Entry::Model(_) | Entry::Reasoning(_)
                 )
             {
-                for line in body.split_inclusive('\n') {
-                    markdown_line(line, &mut out)?;
-                }
-                Ok(())
+                markdown_body(body, &mut out)
             } else {
                 out.write_all(body.as_bytes())
             }
         }
+    }
+
+    fn markdown_body(body: &str, mut out: impl std::io::Write) -> std::io::Result<()> {
+        let mut fence = 0;
+        for line in body.split_inclusive('\n') {
+            let trimmed = line.trim_start();
+            let ticks = trimmed.bytes().take_while(|&b| b == b'`').count();
+            if fence != 0 || ticks >= 3 {
+                out.write_all(line.as_bytes())?;
+                if fence == 0 {
+                    fence = ticks;
+                } else if ticks >= fence && trimmed[ticks..].trim().is_empty() {
+                    fence = 0;
+                }
+            } else {
+                markdown_line(line, &mut out)?;
+            }
+        }
+        Ok(())
     }
 
     // A terminal view of common Markdown spans. Keep the source characters so
@@ -1562,14 +1578,12 @@ mod trace {
                             .chars()
                             .any(|c| c.is_control() && !matches!(c, '\n' | '\t')) =>
                     {
-                        for line in text.split('\n') {
-                            if palette.0 {
-                                markdown_line(line, &mut out)?;
-                            } else {
-                                out.write_all(line.as_bytes())?;
-                            }
-                            writeln!(out)?;
+                        if palette.0 {
+                            markdown_body(text, &mut out)?;
+                        } else {
+                            out.write_all(text.as_bytes())?;
                         }
+                        writeln!(out)?;
                     }
                     _ => {
                         for line in entry.yaml().split('\n') {
@@ -1624,7 +1638,15 @@ mod trace {
                     writer.append(&mut trace, fragment).await?;
                     expected.push_str(fragment);
                     let raw = tokio::fs::read_to_string(&path).await?;
-                    let _: Vec<serde_json::Value> = serde_saphyr::from_str(&raw)?;
+                    let decoded: Vec<serde_json::Value> = serde_saphyr::from_str(&raw)?;
+                    if expected.starts_with("\n  He") {
+                        assert!(
+                            decoded[0]["model"]
+                                .as_str()
+                                .is_some_and(|s| s.starts_with("\n  He"))
+                        );
+                    }
+                    assert!(!raw.contains(r"\u0020"));
                     assert_eq!(
                         parse_records(&raw),
                         Ok(vec![Entry::Model(expected.clone())])
@@ -1942,10 +1964,13 @@ mod trace {
     }
 
     // The separator belongs to the following record, not to model text.
-    const MODEL_HEADER: &str = "- model: |\n";
+    const MODEL_HEADER: &str = "- model: |2\n";
 
     fn model_header(line: &str) -> bool {
-        matches!(line.trim_end(), "- model: |" | "- model: | # uzda-stream")
+        matches!(
+            line.trim_end(),
+            "- model: |2" | "- model: |" | "- model: | # uzda-stream"
+        )
     }
 
     #[derive(Default)]
@@ -1977,8 +2002,7 @@ mod trace {
                 }
                 if c == '\\' {
                     self.buffer.push_str("\\\\");
-                } else if yaml::block_control(c) || (self.line_start && matches!(c, ' ' | '\t')) {
-                    // Keep the inferred YAML indentation at four columns.
+                } else if yaml::block_control(c) {
                     let _ = write!(self.buffer, "\\u{:04x}", c as u32);
                 } else {
                     self.buffer.push(c);
@@ -2381,11 +2405,11 @@ mod harness {
                     load_tool_schema(&path, n)
                 })
                 .transpose()?;
-            if params.is_none()
-                && (t.argv.is_some()
-                    || run.iter().any(|token| placeholders(token).next().is_some()))
-            {
-                bail!("cmds[{n}]: argv and run placeholders require a schema");
+            if params.is_none() && t.argv.is_some() {
+                // Without a schema the only interpreted hole is {args}, filled with
+                // the model's single argument string. Every other {..} stays literal
+                // (e.g. shell or Python braces). Typed {param} holes need a schema.
+                bail!("cmds[{n}]: argv requires a schema");
             }
             let mut argv = t.argv.clone();
             let mut run = run;
@@ -2440,7 +2464,7 @@ mod harness {
                 history: None,
                 model: None,
                 params: None,
-                finish: true,
+                finish: false,
             };
             std::slice::from_ref(&synth)
         } else {
@@ -2753,7 +2777,7 @@ mod harness {
         Ok(params)
     }
 
-    fn placeholders(t: &str) -> impl Iterator<Item = &str> {
+    pub(crate) fn placeholders(t: &str) -> impl Iterator<Item = &str> {
         let mut rest = t;
         std::iter::from_fn(move || {
             let (name, tail) = rest.split_once('{')?.1.split_once('}')?;
@@ -2850,8 +2874,7 @@ mod harness {
             assert_eq!(minimal.limits.turns, 30);
             assert_eq!(minimal.limits.time, None);
             let default = &minimal.stages["default"];
-            assert_eq!(default.schemas.len(), 1);
-            assert_eq!(default.schemas[0]["function"]["name"], "finish");
+            assert_eq!(default.schemas.len(), 0);
             assert!(
                 default.tools.is_empty() && default.skills.is_empty() && default.next.is_empty()
             );
@@ -3053,7 +3076,7 @@ mod harness {
         #[test]
         fn finish_can_be_omitted_from_a_text_only_stage() -> anyhow::Result<()> {
             let manifest: Manifest = serde_saphyr::from_str(
-                "model:\n  url: http://localhost/v1\nstages:\n  - name: text\n    desc: Text only.\n    finish: false\n  - name: normal\n    desc: Default finish behavior.\n",
+                "model:\n  url: http://localhost/v1\nstages:\n  - name: text\n    desc: Text only.\n  - name: normal\n    desc: Explicit finish.\n    finish: true\n",
             )?;
             let harness = build(manifest, PathBuf::new())?;
             assert!(harness.stages["text"].schemas.is_empty());
@@ -5264,8 +5287,13 @@ mod session {
             (result, self.trace)
         }
 
+        fn retryable_model_error(error: &str) -> bool {
+            error.starts_with("model connection: ") || error.starts_with("model stream: ")
+        }
+
         async fn cycle(&mut self) -> End {
             let h = self.harness.clone();
+            let mut first_model_error = None;
             loop {
                 if let Some(end) = self.exhausted() {
                     return end;
@@ -5307,6 +5335,9 @@ mod session {
                             return End::TimeLimit(self.harness.limits.time.unwrap_or_default());
                         }
                         self.errors += 1;
+                        if first_model_error.is_none() && Self::retryable_model_error(&e) {
+                            first_model_error = Some(e.clone());
+                        }
                         if self.output.terminal.is_none() {
                             eprintln!(
                                 "[{}] model attempt {} failed: {}",
@@ -5315,7 +5346,7 @@ mod session {
                         }
                         let terminal_error = e.starts_with("response truncated")
                             || e.starts_with("response filtered")
-                            || !e.starts_with("model connection: ")
+                            || !Self::retryable_model_error(&e)
                             || self.errors >= MAX_ERRORS;
                         if terminal_error {
                             let end = if e.starts_with("response truncated") {
@@ -5325,10 +5356,11 @@ mod session {
                             } else {
                                 End::ModelDown
                             };
+                            let detail = first_model_error.as_deref().unwrap_or(&e);
                             let message = if matches!(end, End::Truncated | End::Filtered) {
                                 e.clone()
                             } else {
-                                format!("model error: {e}")
+                                format!("model error: {detail}")
                             };
                             if matches!(end, End::Truncated) {
                                 self.record(Entry::System(message.clone())).await;
@@ -6666,6 +6698,20 @@ mod session {
             Ok(())
         }
 
+        #[test]
+        fn transient_provider_errors_are_retryable_but_protocol_errors_are_not() {
+            assert!(Session::retryable_model_error("model connection: refused"));
+            assert!(Session::retryable_model_error(
+                r#"model stream: {"code":"model_error","message":"temporary"}"#
+            ));
+            assert!(!Session::retryable_model_error(
+                "stream parse: invalid JSON"
+            ));
+            assert!(!Session::retryable_model_error(
+                "model response exceeds limit"
+            ));
+        }
+
         #[tokio::test]
         async fn provider_error_is_reported_without_polluting_the_trace() -> anyhow::Result<()> {
             let (endpoint, request) = crate::netmock::mock_model(
@@ -7276,7 +7322,20 @@ mod session {
             match &self.params {
                 None => {
                     let line = crate::argv::args_line(args)?;
-                    if !line.is_empty() {
+                    if argv
+                        .iter()
+                        .skip(1)
+                        .any(|token| crate::harness::placeholders(token).any(|name| name == "args"))
+                    {
+                        // {args} is a hole for the model's raw argument string. A whole
+                        // {args} becomes one argv element; embedded {args} substitutes in
+                        // place, and the inserted text is never split or re-scanned.
+                        let mut tail = Vec::with_capacity(argv.len() - 1);
+                        for token in argv.split_off(1) {
+                            tail.push(substitute_args(&token, &line));
+                        }
+                        argv.extend(tail);
+                    } else if !line.is_empty() {
                         argv.extend(crate::argv::split_args(&line)?);
                     }
                 }
@@ -7375,6 +7434,19 @@ mod session {
             .strip_prefix('{')?
             .strip_suffix('}')
             .filter(|name| params.iter().any(|p| p.name == *name))
+    }
+
+    /// Replace `{args}` in a single token with the model's argument string. A whole
+    /// `{args}` token becomes exactly that string; embedded occurrences substitute
+    /// inline. Inserted text is never split into words or scanned for more holes.
+    fn substitute_args(token: &str, value: &str) -> String {
+        if token == "{args}" {
+            return value.to_string();
+        }
+        if !token.contains("{args}") {
+            return token.to_string();
+        }
+        token.replace("{args}", value)
     }
 
     /// Substitute `{name}` tokens in one pass. Inserted values are never scanned
@@ -7480,6 +7552,37 @@ mod session {
                 ),
                 ["--limit", ""]
             );
+        }
+
+        #[test]
+        fn args_hole_fills_single_string_without_a_schema() -> anyhow::Result<()> {
+            let tool = crate::harness::Tool {
+                run: vec![
+                    "python3".into(),
+                    "-c".into(),
+                    "print({words}, sys.argv[1])".into(),
+                    "{args}".into(),
+                ],
+                timeout: Duration::from_secs(5),
+                shell: false,
+                params: None,
+                argv: None,
+                uid: None,
+                gid: None,
+            };
+            let args = serde_json::Map::from_iter([("args".into(), json!("a b; {x}"))]);
+            // The whole {args} token becomes exactly the raw string, braces included;
+            // braces that are not {args} stay literal and nothing is re-split.
+            assert_eq!(
+                tool.argv(&args).map_err(anyhow::Error::msg)?,
+                ["python3", "-c", "print({words}, sys.argv[1])", "a b; {x}"]
+            );
+            let empty = serde_json::Map::new();
+            assert_eq!(
+                tool.argv(&empty).map_err(anyhow::Error::msg)?,
+                ["python3", "-c", "print({words}, sys.argv[1])", ""]
+            );
+            Ok(())
         }
 
         #[test]
@@ -8059,7 +8162,8 @@ mod api {
 
         #[tokio::test]
         async fn resume_reservation_is_private_and_released_on_drop_and_load_error() {
-            let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/chat.yaml");
+            let path =
+                std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/chat/harness.yaml");
             let harness = Arc::new(harness::compile(&path).unwrap());
             let app = App::build(&path, harness).unwrap();
             let trace = Trace::create().await.unwrap();
@@ -8489,21 +8593,21 @@ mod cli {
     fn chat_and_run_parse_as_separate_commands() -> Result<(), String> {
         let parse = |args: &[&str]| parse_args(args.iter().map(|arg| (*arg).to_owned()));
         assert!(
-            matches!(parse(&["chat", "--no-color", "-m", "examples/chat.yaml"])?, Command::Chat { manifest: Some(path), no_color: true, .. } if path == std::path::Path::new("examples/chat.yaml"))
+            matches!(parse(&["chat", "--no-color", "-m", "examples/chat/harness.yaml"])?, Command::Chat { manifest: Some(path), no_color: true, .. } if path == std::path::Path::new("examples/chat/harness.yaml"))
         );
         assert!(matches!(parse(&["run"])?, Command::Run { query, .. } if query.is_empty()));
         assert!(
             matches!(parse(&["run", "--json", "-"])?, Command::Run { query, json: true, .. } if query == ["-"])
         );
         assert!(matches!(
-            parse(&["chat", "examples/chat.yaml", "--query", "Hello"] )?,
+            parse(&["chat", "examples/chat/harness.yaml", "--query", "Hello"] )?,
             Command::Chat { manifest: Some(path), initial: Some(query), .. }
-                if path == std::path::Path::new("examples/chat.yaml") && query == "Hello"
+                if path == std::path::Path::new("examples/chat/harness.yaml") && query == "Hello"
         ));
         assert!(matches!(
-            parse(&["run", "examples/chat.yaml", "--query", "Hello"] )?,
+            parse(&["run", "examples/chat/harness.yaml", "--query", "Hello"] )?,
             Command::Run { manifest: Some(path), query, .. }
-                if path == std::path::Path::new("examples/chat.yaml") && query == ["Hello"]
+                if path == std::path::Path::new("examples/chat/harness.yaml") && query == ["Hello"]
         ));
         assert!(parse(&["chat", "--json"]).is_err());
         assert!(parse(&["run", "--no-color"]).is_err());
@@ -8966,6 +9070,8 @@ mod cli {
             open: bool,
             star: bool,
             span: Option<&'static str>,
+            fence: usize,
+            prefix: Option<(usize, bool)>,
             column: usize,
         }
 
@@ -8995,6 +9101,7 @@ mod cli {
                         out.write_all(b"\r\x1b[K")?;
                     }
                     self.open = true;
+                    self.prefix = Some((0, false));
                     self.column = 0;
                     if !yaml {
                         palette.label("- model:", "1;32", &mut *out)?;
@@ -9079,6 +9186,55 @@ mod cli {
                 if !palette.0 {
                     return out.write_all(body.as_bytes());
                 }
+                for line in body.split_inclusive('\n') {
+                    let mut rest = line.strip_suffix('\n').unwrap_or(line);
+                    if let Some((mut ticks, padding)) = self.prefix {
+                        let original = rest;
+                        if ticks == 0 {
+                            rest = rest.trim_start_matches([' ', '\t']);
+                        }
+                        if !padding {
+                            let count = rest.bytes().take_while(|&b| b == b'`').count();
+                            ticks += count;
+                            rest = &rest[count..];
+                        }
+                        out.write_all(&original.as_bytes()[..original.len() - rest.len()])?;
+                        if rest.is_empty() || (self.fence != 0 && rest.trim().is_empty()) {
+                            self.prefix = Some((ticks, padding || !rest.is_empty()));
+                        } else {
+                            self.prefix = None;
+                            if self.fence == 0 && ticks >= 3 {
+                                self.fence = ticks;
+                            } else if self.fence == 0 && ticks == 1 {
+                                self.span = Some("`");
+                                out.write_all(b"\x1b[0;33m")?;
+                            }
+                        }
+                    }
+                    if self.fence == 0 {
+                        self.inline(rest, out)?;
+                    } else {
+                        out.write_all(rest.as_bytes())?;
+                    }
+                    if line.ends_with('\n') {
+                        if let Some((ticks, _)) = self.prefix
+                            && ticks >= 3
+                            && ticks >= self.fence
+                        {
+                            self.fence = if self.fence == 0 { ticks } else { 0 };
+                        }
+                        self.flush_star(out)?;
+                        if self.span.take().is_some() {
+                            out.write_all(b"\x1b[0;97m")?;
+                        }
+                        self.prefix = Some((0, false));
+                        out.push(b'\n');
+                    }
+                }
+                Ok(())
+            }
+
+            fn inline(&mut self, body: &str, out: &mut Vec<u8>) -> io::Result<()> {
                 let mut start = 0;
                 for (i, mark) in body.match_indices(['*', '`']) {
                     if i != start {
@@ -9144,6 +9300,7 @@ mod cli {
                     if self.span.take().is_some() {
                         out.write_all(b"\x1b[0m")?;
                     }
+                    self.fence = 0;
                     if std::mem::take(&mut self.column) != 0 && !yaml {
                         out.write_all(b"\n")?;
                     }
@@ -10075,6 +10232,42 @@ mod cli {
             }
 
             #[test]
+            fn live_code_fence_preserves_split_delimiters_and_multiplication() -> io::Result<()> {
+                let mut reply = LiveReply::default();
+                let mut out = Vec::new();
+                let body = "    ```python\n    if op == '*':\n        return x * y\n    ```  \n";
+                reply.append("- model: |2\n", Palette(true), 120, true, &mut out)?;
+                for c in body.chars() {
+                    reply.append(
+                        c.encode_utf8(&mut [0; 4]),
+                        Palette(true),
+                        120,
+                        true,
+                        &mut out,
+                    )?;
+                }
+                let styled = std::str::from_utf8(&out).map_err(io::Error::other)?;
+                assert!(!styled.contains("\x1b[0;97;3m"));
+                let plain: String = styled
+                    .split('\x1b')
+                    .enumerate()
+                    .map(|(i, part)| {
+                        if i == 0 {
+                            part
+                        } else {
+                            part.split_once('m').map_or("", |(_, text)| text)
+                        }
+                    })
+                    .collect();
+                assert_eq!(plain, format!("- model: |2\n{body}"));
+                assert_eq!(reply.fence, 0);
+                out.clear();
+                reply.append("    **Done**", Palette(true), 120, true, &mut out)?;
+                assert!(String::from_utf8_lossy(&out).contains("\x1b[0;97;1m**Done**"));
+                Ok(())
+            }
+
+            #[test]
             fn tool_only_reply_replaces_waiting_label() -> io::Result<()> {
                 let mut screen = Screen::new(
                     false,
@@ -10791,12 +10984,8 @@ mod cli {
             let _cleanup = Cleanup(root.clone());
             let source = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
             fs::copy(
-                source.join("examples/research.yaml"),
+                source.join("examples/research/harness.yaml"),
                 root.join("harness.yaml"),
-            )?;
-            fs::copy(
-                source.join("examples/schemas/count_terms.yaml"),
-                root.join("schemas/count_terms.yaml"),
             )?;
             let child = Command::new(binary)
                 .args(["run", "harness.yaml", "--query", "Count the word error in this text: error warning error. Use the tool and report the count."])
@@ -10843,6 +11032,246 @@ mod cli {
                     .any(|entry| matches!(entry, Entry::Model(answer) if answer.contains("2"))),
                 "trace lacks the final model answer: {text}"
             );
+            Ok(())
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        #[ignore = "long real provider session; run with UZDA_E2E=1"]
+        async fn real_provider_builds_and_tests_rust_project() -> anyhow::Result<()> {
+            use crate::trace::{CallRecord, Entry, ResultRecord, UserText, parse_records};
+            use std::{fs, path::PathBuf, process::Stdio, time::Duration};
+            use tokio::process::Command;
+
+            if std::env::var("UZDA_E2E").as_deref() != Ok("1") {
+                eprintln!("skipped: set UZDA_E2E=1 to run the long real-provider session");
+                return Ok(());
+            }
+            let binary = std::env::var_os("UZDA_E2E_BIN")
+                .map(PathBuf::from)
+                .unwrap_or_else(|| PathBuf::from("target/release/uzda"));
+            anyhow::ensure!(
+                binary.is_file(),
+                "release binary not found: {}",
+                binary.display()
+            );
+
+            let root = std::env::temp_dir().join(format!("uzda-rust-e2e-{}", std::process::id()));
+            let _ = fs::remove_dir_all(&root);
+            fs::create_dir_all(root.join("schemas"))?;
+            struct Cleanup(PathBuf);
+            impl Drop for Cleanup {
+                fn drop(&mut self) {
+                    let _ = fs::remove_dir_all(&self.0);
+                }
+            }
+            let _cleanup = Cleanup(root.clone());
+            let schema = |name: &str, body: &str| -> anyhow::Result<()> {
+                let lines = body.lines().collect::<Vec<_>>();
+                let indent = lines
+                    .iter()
+                    .skip(1)
+                    .filter(|line| !line.trim().is_empty())
+                    .map(|line| line.len() - line.trim_start().len())
+                    .min()
+                    .unwrap_or(0);
+                let normalized = lines
+                    .iter()
+                    .enumerate()
+                    .map(|(index, line)| {
+                        if index == 0 {
+                            (*line).to_owned()
+                        } else {
+                            line.get(indent..).unwrap_or("").to_owned()
+                        }
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                fs::write(root.join("schemas").join(name), normalized)?;
+                Ok(())
+            };
+            schema(
+                "write.json",
+                r#"$schema: https://json-schema.org/draft/2020-12/schema
+                type: object
+                additionalProperties: false
+                required: [path, content]
+                properties:
+                  path: {type: string, enum: [Cargo.toml, src/lib.rs, src/main.rs, tests/cli.rs]}
+                  content: {type: string, maxLength: 20000}
+            "#,
+            )?;
+            schema(
+                "manifest.json",
+                r#"$schema: https://json-schema.org/draft/2020-12/schema
+                type: object
+                additionalProperties: false
+                required: [manifest]
+                properties:
+                  manifest: {type: string, pattern: "^project/Cargo.toml$"}
+            "#,
+            )?;
+            let helper = r#"import pathlib, sys
+
+root = pathlib.Path('.')
+command, relative = sys.argv[1], sys.argv[2]
+path = (root / relative).resolve()
+if not relative.startswith('project/'):
+    relative = 'project/' + relative
+path = (root / relative).resolve()
+if root.resolve() not in path.parents and path != root.resolve():
+    raise SystemExit('path escapes workspace')
+if command == 'write':
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(sys.argv[3], encoding='utf-8')
+    print(f'wrote {relative}')
+else:
+    raise SystemExit('unknown command')
+"#;
+            fs::write(root.join("e2e_tools.py"), helper)?;
+            fs::write(
+                root.join("harness.yaml"),
+                r#"url: http://localhost:9931/v1
+models:
+  - name: default
+    id: default
+    params: {temperature: 0, reasoning: false}
+cmds:
+  - name: write_file
+    run: python3 e2e_tools.py write {path} {content}
+    desc: Write one project file in the workspace. Use this to create or repair Rust source.
+    schema: !file schemas/write.json
+    timeout: 10s
+  - name: cargo_check
+    run: sh -c 'cd project && cargo check'
+    desc: Run cargo check for the generated project and report compiler diagnostics.
+    schema: null
+    timeout: 60s
+  - name: cargo_test
+    run: sh -c 'cd project && cargo test'
+    desc: Run the generated project's tests. This is the final acceptance check.
+    schema: null
+    timeout: 60s
+prompts:
+  - name: build
+    text: |
+      You are operating a real Rust workspace through tools. Build a small useful Rust CLI project named rust-e2e in project/.
+      The program reads one line from stdin, counts whitespace-separated words, and prints exactly `words: N`.
+      Implement count_words(text: &str) -> usize as `text.split_whitespace().count()`. No third-party crates.
+      Files to create with write_file, passing path and content, one call per file:
+      - project/Cargo.toml with [package] name = "rust-e2e", edition = "2021", and both a lib and a bin.
+      - project/src/lib.rs: pub fn count_words(text: &str) -> usize { text.split_whitespace().count() }
+      - project/src/main.rs: read stdin with std::io::read_to_string(std::io::stdin()).unwrap_or_default(), call count_words, print "words: {n}".
+      - project/tests/cli.rs: #[test] fn test_count_words() that asserts count_words("hello there world") == 3.
+      Then run cargo_check. If it reports an error, read the diagnostics and repair files with write_file.
+      When cargo_check succeeds, run cargo_test and repair any failing test. cargo_test must exit 0.
+      Do not claim success from your own reasoning; rely on the cargo_test result. Keep it minimal and dependency-free.
+stages:
+  - name: build
+    desc: Build and verify a Rust CLI in the workspace.
+    model: default
+    prompt: [build]
+    calls: [write_file, cargo_check, cargo_test]
+    history: {percent: 30}
+    finish: true
+limits: {turns: 30, time: 300}
+"#,
+            )?;
+            let query = "Create and verify the Rust CLI now. Use all required tools and keep iterating on failures.";
+            let child = Command::new(binary)
+                .args(["run", "harness.yaml", "--query", query])
+                .current_dir(&root)
+                .env("HOME", &root)
+                .env("NO_PROXY", "127.0.0.1,localhost")
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .kill_on_drop(true)
+                .spawn()?;
+            let output =
+                tokio::time::timeout(Duration::from_secs(360), child.wait_with_output()).await??;
+            anyhow::ensure!(
+                output.status.success(),
+                "long run failed: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            let project = root.join("project");
+            anyhow::ensure!(
+                project.join("Cargo.toml").is_file(),
+                "Cargo.toml was not created"
+            );
+            anyhow::ensure!(
+                project.join("src/lib.rs").is_file(),
+                "lib.rs was not created"
+            );
+            anyhow::ensure!(
+                project.join("src/main.rs").is_file(),
+                "main.rs was not created"
+            );
+            anyhow::ensure!(
+                project.join("tests/cli.rs").is_file(),
+                "integration test was not created"
+            );
+            let check = Command::new("cargo")
+                .args(["test", "--manifest-path", "project/Cargo.toml"])
+                .current_dir(&root)
+                .output()
+                .await?;
+            anyhow::ensure!(
+                check.status.success(),
+                "generated project fails independently: {}",
+                String::from_utf8_lossy(&check.stderr)
+            );
+            let run = Command::new("cargo")
+                .args(["run", "--quiet", "--manifest-path", "project/Cargo.toml"])
+                .current_dir(&root)
+                .env("UZDA_E2E_INPUT", "hello world")
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()?;
+            let mut run = run;
+            if let Some(mut stdin) = run.stdin.take() {
+                use tokio::io::AsyncWriteExt;
+                stdin.write_all(b"hello world\\n").await?;
+            }
+            let run = run.wait_with_output().await?;
+            anyhow::ensure!(
+                run.status.success() && String::from_utf8_lossy(&run.stdout).trim() == "words: 2",
+                "generated binary produced unexpected output: {}\\nstderr: {}",
+                String::from_utf8_lossy(&run.stdout),
+                String::from_utf8_lossy(&run.stderr)
+            );
+
+            let traces = fs::read_dir(root.join(".uzda/traces"))?.collect::<Result<Vec<_>, _>>()?;
+            anyhow::ensure!(
+                traces.len() == 1,
+                "expected one long-session trace, found {}",
+                traces.len()
+            );
+            let text = fs::read_to_string(traces[0].path())?;
+            let entries = parse_records(&text).map_err(|e| anyhow::anyhow!(e))?;
+            let calls = entries
+                .iter()
+                .filter_map(|entry| match entry {
+                    Entry::Call(CallRecord::Structured { name, .. }) => Some(name.as_str()),
+                    _ => None,
+                })
+                .collect::<Vec<_>>();
+            anyhow::ensure!(
+                calls.contains(&"write_file"),
+                "long session never wrote a file: {text}"
+            );
+            anyhow::ensure!(
+                calls.contains(&"cargo_check"),
+                "long session never ran cargo check: {text}"
+            );
+            anyhow::ensure!(
+                calls.contains(&"cargo_test"),
+                "long session never ran cargo test: {text}"
+            );
+            anyhow::ensure!(entries.iter().any(|entry| matches!(entry, Entry::Result(ResultRecord::Structured { name, ok: true, output, .. }) if name == "cargo_test" && output.contains("test result: ok"))), "trace lacks successful cargo_test output: {text}");
+            anyhow::ensure!(entries.iter().any(|entry| matches!(entry, Entry::Model(answer) if answer.to_ascii_lowercase().contains("cargo_test") || answer.to_ascii_lowercase().contains("created"))), "trace lacks a final model summary: {text}");
+            anyhow::ensure!(entries.iter().any(|entry| matches!(entry, Entry::User(UserText::Plain(text)) if text.contains("Create and verify the Rust CLI"))), "trace lacks the initial request");
             Ok(())
         }
 
@@ -11314,7 +11743,7 @@ mod tests {
             system: String::new(),
             schemas: Vec::new(),
             tools: HashMap::new(),
-            skills: HashMap::from([("review".into(), "examples/README.md".into())]),
+            skills: HashMap::from([("review".into(), "examples/chat/harness.yaml".into())]),
             next: Vec::new(),
             history: History::default(),
             model: None,

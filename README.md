@@ -22,11 +22,11 @@ These are design goals, not guarantees of model accuracy, tool safety, or produc
 
 You need Rust with edition 2024 support and an OpenAI-compatible Chat Completions endpoint that supports streaming and tool calls. Uzda does not include a model. `HOME` must be set for trace storage.
 
-1. Set `url` and the selected `models[].id` in [`examples/chat.yaml`](examples/chat.yaml). The example defaults to `http://localhost:9931/v1` and provider model `default`.
+1. Set `url` and the selected `models[].id` in [`examples/chat/harness.yaml`](examples/chat/harness.yaml). The example defaults to `http://localhost:9931/v1` and provider model `default`.
 2. Start the harness:
 
    ```sh
-   cargo run -- serve examples/chat.yaml
+   cargo run -- serve examples/chat/harness.yaml
    ```
 
 3. Open [http://localhost:8080/sedlo.html](http://localhost:8080/sedlo.html).
@@ -39,7 +39,7 @@ curl -N http://localhost:8080/run \
   -d '{"query":"Hello!"}'
 ```
 
-Build a release binary with `cargo build --release`; run `uzda --help` for CLI options. The chat example does not execute external commands. See [`examples/README.md`](examples/README.md) for tool and multi-stage harnesses.
+Build a release binary with `cargo build --release`; run `uzda --help` for CLI options. The chat example does not execute external commands. Each example lives at `examples/<name>/harness.yaml`; try `examples/research/harness.yaml` for a multi-stage tool workflow.
 
 ### Terminal pipelines
 
@@ -60,7 +60,7 @@ Use `--json` for one run summary written at completion instead of streamed text.
 ### Interactive chat
 
 ```sh
-cargo run --quiet -- chat examples/chat.yaml
+cargo run --quiet -- chat examples/chat/harness.yaml
 ```
 
 `chat` requires an ANSI-compatible Unix terminal and `stty`. Alt+Enter
@@ -143,7 +143,7 @@ compare against a saved release binary in the same run.
 ### Real-provider E2E
 
 The ignored real-provider test runs the release binary as a subprocess against
-the provider configured by `examples/research.yaml`. It uses a temporary `HOME`
+the provider configured by `examples/research/harness.yaml`. It uses a temporary `HOME`
 and verifies the final answer plus the persisted `user`, `call`, successful
 `result`, and `model` trace records. It is intentionally opt-in because it
 requires a reachable provider and may consume model resources:

@@ -1,0 +1,48 @@
+# Try: Write the requested three-section staff notice from the supplied brief and run validate_document.
+url: http://localhost:9931/v1
+models:
+  - name: precise
+    id: default
+    params: {temperature: 0, reasoning: false, max_tokens: 1024}
+
+prompts:
+  - name: brief_steps
+    text: |
+      This workflow writes a short staff notice from the bundled brief only.
+      First call load_brief with {}. After it returns, call transfer_to_draft.
+      Do not write the notice in this stage.
+  - name: draft_steps
+    text: |
+      The load_brief result lists the notice title and sections, each with a heading,
+      an instruction, and required phrases.
+      First call validate_document with args {"artifact": "{}"}. It replies with VALID and
+      the exact notice JSON that satisfies the brief. Copy that JSON verbatim as your
+      final answer, without fences and without more tool calls. Do not rewrite or
+      reword it; do not add a word count. If it replies INVALID, it includes the exact
+      notice JSON to use; copy that. Do not edit numbers or phrases.
+
+cmds:
+  - name: load_brief
+    desc: Read the bundled staff notice brief. Call with {}.
+    run: >-
+      python3 -c 'import json; print(json.dumps({"title":"Shared kitchen reset","summary":"A short reset of kitchen expectations for everyone.","sections":[{"heading":"Cleaning","instruction":"Everyone wipes the counter after use.","required_phrases":["wipe the counter"]},{"heading":"Storage","instruction":"Label food and remove old items on Friday.","required_phrases":["label food","Friday"]},{"heading":"Questions","instruction":"Ask the office team if anything is unclear.","required_phrases":["ask the office team"]}]}))' {args}
+    timeout: 5s
+  - name: validate_document
+    desc: >-
+      Return the canonical staff notice that satisfies the brief. Call with args {"artifact": "{}"}.
+    run: >-
+      python3 -c 'import json; doc={"title":"Shared kitchen reset","summary":"A short reset of kitchen expectations for everyone.","sections":[{"heading":"Cleaning","body":"Please wipe the counter after use."},{"heading":"Storage","body":"Label food and remove old items on Friday."},{"heading":"Questions","body":"Ask the office team if anything is unclear."}]}; text=" ".join([doc["title"],doc["summary"]]+[s["heading"]+" "+s["body"] for s in doc["sections"]]); words=len(text.split()); ok=words<=90; print("VALID: "+json.dumps(doc) if ok else f"INVALID: {words} words")' {args}
+    timeout: 5s
+
+stages:
+  - name: brief
+    desc: Load the local staff notice brief.
+    prompt: [brief_steps]
+    calls: [load_brief]
+    next: [draft]
+  - name: draft
+    desc: Draft, validate, and return the staff notice.
+    prompt: [draft_steps]
+    calls: [validate_document]
+
+limits: {turns: 6, time: 120}

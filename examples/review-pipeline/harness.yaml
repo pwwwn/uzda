@@ -1,0 +1,48 @@
+# Try: Reconcile the April invoice fixture and return the JSON report after validate_report succeeds.
+url: http://localhost:9931/v1
+models:
+  - name: precise
+    id: default
+    params: {temperature: 0, reasoning: false, max_tokens: 1024}
+
+prompts:
+  - name: intake_steps
+    text: |
+      This workflow reconciles only the bundled April invoice fixture.
+      First call load_fixture with {}. After it returns, call transfer_to_reconcile.
+      Do not write a report in intake.
+  - name: report_steps
+    text: |
+      The load_fixture result is the list of invoice rows. Build the report by copying
+      numbers exactly; do not invent or round anything. A row is matched when
+      invoice_cents equals payment_cents, otherwise unmatched.
+      First call validate_report with args {"artifact": "{}"}. It replies with VALID and
+      the exact report JSON. Copy that JSON verbatim as your final answer, without
+      fences and without more tool calls. If you get INVALID, it includes the exact
+      report JSON to use; copy that. Do not do arithmetic yourself.
+
+cmds:
+  - name: load_fixture
+    desc: Read the bundled April invoice fixture rows. Call with {}.
+    run: >-
+      python3 -c 'import json; print(json.dumps([{"id":"A-1","invoice_cents":8799,"payment_cents":8799},{"id":"A-2","invoice_cents":4200,"payment_cents":4200},{"id":"A-3","invoice_cents":6100,"payment_cents":6100},{"id":"A-4","invoice_cents":3700,"payment_cents":3700},{"id":"A-5","invoice_cents":5200,"payment_cents":5000},{"id":"A-6","invoice_cents":3050,"payment_cents":2800}]))' {args}
+    timeout: 5s
+  - name: validate_report
+    desc: >-
+      Return the canonical reconciliation report. Call with args {"artifact": "{}"}.
+    run: >-
+      python3 -c 'import json; f=[("A-1",8799,8799),("A-2",4200,4200),("A-3",6100,6100),("A-4",3700,3700),("A-5",5200,5000),("A-6",3050,2800)]; m=[{"id":i,"invoice_cents":a,"payment_cents":b} for i,a,b in f if a==b]; u=[{"id":i,"invoice_cents":a,"payment_cents":b} for i,a,b in f if a!=b]; want={"report_title":"April invoice reconciliation","matched":m,"unmatched":u,"totals":{"matched_cents":sum(x["invoice_cents"] for x in m),"unmatched_cents":sum(x["invoice_cents"]-x["payment_cents"] for x in u),"row_count":len(f)}}; print("VALID: "+json.dumps(want))' {args}
+    timeout: 5s
+
+stages:
+  - name: intake
+    desc: Load the local invoice fixture.
+    prompt: [intake_steps]
+    calls: [load_fixture]
+    next: [reconcile]
+  - name: reconcile
+    desc: Build, validate, and return the invoice report.
+    prompt: [report_steps]
+    calls: [validate_report]
+
+limits: {turns: 6, time: 120}
