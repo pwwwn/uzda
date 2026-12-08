@@ -7,6 +7,9 @@ use manezh::{
     plan::Plan,
 };
 use std::path::{Path, PathBuf};
+fn ts() -> String {
+    format!("{:?}", std::time::SystemTime::now())
+}
 fn main() -> Result<()> {
     let mut a = std::env::args().skip(1);
     let cmd = a.next().unwrap_or_else(|| "help".into());
@@ -15,9 +18,7 @@ fn main() -> Result<()> {
             .next()
             .map(PathBuf::from)
             .unwrap_or_else(|| PathBuf::from("manezh.yaml"))),
-        "grow" => bail!(
-            "grow is reserved for Phase 2 sweeps/smiths; use manezh run for the deterministic baseline"
-        ),
+        "grow" => bail!("grow is not implemented in this contract migration; use manezh run"),
         "resume" => run(a
             .next()
             .map(PathBuf::from)
@@ -32,8 +33,17 @@ fn main() -> Result<()> {
             println!("reindexed {} events", manezh::index::reindex(&p)?);
             Ok(())
         }
+        "validate" => {
+            Plan::load(
+                &a.next()
+                    .map(PathBuf::from)
+                    .unwrap_or_else(|| PathBuf::from("manezh.yaml")),
+            )?;
+            println!("valid");
+            Ok(())
+        }
         "help" | "--help" | "-h" => {
-            println!("manezh run|grow|show|resume|reindex [manezh.yaml]");
+            println!("manezh run|grow|show|resume|reindex|validate [manezh.yaml]");
             Ok(())
         }
         x => bail!("unknown command {x}"),
@@ -48,59 +58,58 @@ fn run(path: PathBuf) -> Result<()> {
     let state = workspace(Some(&path))?;
     std::fs::create_dir_all(&state)?;
     let _lock = Lock::acquire(&state)?;
+    let names = p
+        .datasets
+        .iter()
+        .filter(|d| d.name == "train" || d.name == "select")
+        .map(|d| d.name.as_str());
+    let tasks = p.tasks(&root, names)?;
+    let harness = p.harness_path(&root, "base")?;
     let journal = state.join("journal.yaml");
-    let tasks = p.tasks(&root)?;
     manezh::journal::append(
         &journal,
         &Event::Start {
-            ts: format!("{:?}", std::time::SystemTime::now()),
-            target: p.target.display().to_string(),
-            tasks: tasks.len().to_string(),
+            ts: ts(),
+            manifest: path.display().to_string(),
+            target: harness.display().to_string(),
+            datasets: vec!["train".into(), "select".into()],
         },
     )?;
     manezh::journal::append(
         &journal,
         &Event::Candidate {
+            ts: ts(),
             id: "c0".into(),
             parent: None,
             way: "baseline".into(),
-            target_hash: hash_file(&p.target_path(&root))?,
+            target_hash: hash_file(&harness)?,
+            change_hash: None,
         },
     )?;
     let uzda = std::env::var_os("UZDA_BIN")
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("uzda"));
+    let mut total_tokens = 0;
     for t in tasks {
-        let key = format!("c0-{}-1", t.id);
-        let dir = state.join("runs").join(&key);
-        std::fs::create_dir_all(&dir)?;
+        let dir = state.join("runs").join(format!("c0-{}-1", t.id));
+        std::fs::create_dir_all(dir.join("verdicts"))?;
         let (r, trace) = tokio_runtime(manezh::run::execute(
             &uzda,
-            &p.target_path(&root),
+            &harness,
             &t.input,
-            std::time::Duration::from_secs(300),
+            std::time::Duration::from_secs(
+                t.budget.as_ref().and_then(|b| b.wall).unwrap_or(300.0) as u64
+            ),
         ))?;
         std::fs::write(dir.join("trace.yaml"), &trace)?;
-        std::fs::write(dir.join("score.yaml"), serde_saphyr::to_string(&r)?)?;
-        let mut metrics = std::collections::BTreeMap::new();
-        for c in &p.calcs {
-            if let Some(v) = manezh::calc::score(
-                &manezh::calc::Calc {
-                    name: c.name.clone(),
-                    probe: c.probe.clone(),
-                    field: c.field.clone(),
-                },
-                &t,
-                &r,
-                &trace,
-            )? {
-                metrics.insert(c.name.clone(), v);
-            }
+        std::fs::write(dir.join("usage.yaml"), serde_saphyr::to_string(&r)?)?;
+        if let Some(n) = r.tokens {
+            total_tokens += n;
         }
-        let score = metrics.values().copied().next().unwrap_or(0.0);
         manezh::journal::append(
             &journal,
             &Event::Run {
+                ts: ts(),
                 candidate: "c0".into(),
                 task: t.id.clone(),
                 seed: 1,
@@ -112,27 +121,65 @@ fn run(path: PathBuf) -> Result<()> {
                 },
             },
         )?;
-        manezh::journal::append(
-            &journal,
-            &Event::Score {
-                candidate: "c0".into(),
-                task: t.id,
-                probe: "built-in".into(),
-                metrics,
-                score,
-                passed: matches!(r.status, manezh::run::RunStatus::Ok),
-            },
-        )?;
+        for c in &p.calcs {
+            if let Some(score) = manezh::calc::score(
+                &manezh::calc::Calc {
+                    name: c.name.clone(),
+                    probe: c.probe.clone(),
+                    field: c.field.clone(),
+                },
+                &t,
+                &r,
+                &trace,
+            )? {
+                let passed = score >= 1.0;
+                let v = manezh::verdict::Verdict::new(
+                    "c0",
+                    &t.id,
+                    1,
+                    &c.name,
+                    score,
+                    passed,
+                    if passed { "passed" } else { "failed" },
+                );
+                std::fs::write(
+                    dir.join("verdicts").join(format!("{}.yaml", c.name)),
+                    serde_saphyr::to_string(&v)?,
+                )?;
+                manezh::journal::append(
+                    &journal,
+                    &Event::Score {
+                        ts: ts(),
+                        candidate: "c0".into(),
+                        task: t.id.clone(),
+                        seed: 1,
+                        metric: c.name.clone(),
+                        score,
+                        passed,
+                    },
+                )?;
+            }
+        }
     }
     std::fs::write(state.join("best.yaml"), "candidate: c0\n")?;
     manezh::journal::append(
         &journal,
         &Event::Best {
+            ts: ts(),
             candidate: "c0".into(),
             previous: None,
         },
     )?;
-    manezh::journal::append(&journal, &Event::Done)?;
+    manezh::journal::append(
+        &journal,
+        &Event::Done {
+            ts: ts(),
+            best: Some("c0".into()),
+            total_runs: 1,
+            total_tokens,
+            total_time: 0.0,
+        },
+    )?;
     println!("baseline c0 complete");
     Ok(())
 }
@@ -146,11 +193,7 @@ where
         .block_on(f)
 }
 fn hash_file(p: &Path) -> Result<String> {
-    let b = std::fs::read(p).with_context(|| p.display().to_string())?;
-    use std::hash::{Hash, Hasher};
-    let mut h = std::collections::hash_map::DefaultHasher::new();
-    b.hash(&mut h);
-    Ok(format!("hash:{:016x}", h.finish()))
+    manezh::hash::file(p)
 }
 fn show(path: PathBuf) -> Result<()> {
     let state = workspace(Some(&path))?;
@@ -158,13 +201,14 @@ fn show(path: PathBuf) -> Result<()> {
         if let manezh::journal::Event::Score {
             candidate,
             task,
+            metric,
             score,
             passed,
             ..
         } = e
         {
             println!(
-                "{candidate}\t{task}\t{score:.4}\t{}",
+                "{candidate}\t{task}\t{metric}\t{score:.4}\t{}",
                 if passed { "ok" } else { "fail" }
             );
         }

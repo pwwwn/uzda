@@ -12,15 +12,22 @@ pub struct Calc {
 }
 pub fn score(c: &Calc, t: &Task, r: &Run, trace: &str) -> Result<Option<f64>> {
     let answer = r.answer.as_deref().unwrap_or("");
+    let expected = t.expected.as_ref();
     let v = match c.probe.as_str() {
-        "exact" => Some((answer.trim() == expected_text(&t.expected)).into()),
-        "includes" => Some(if let Some(a) = t.expected.as_array() {
-            a.iter().all(|x| answer.contains(&expected_text(x))).into()
-        } else {
-            answer.contains(&expected_text(&t.expected)).into()
-        }),
+        "exact" => Some((expected.map(expected_text).unwrap_or_default() == answer.trim()).into()),
+        "includes" => Some(
+            expected
+                .is_some_and(|v| {
+                    if let Some(a) = v.as_array() {
+                        a.iter().all(|x| answer.contains(&expected_text(x)))
+                    } else {
+                        answer.contains(&expected_text(v))
+                    }
+                })
+                .into(),
+        ),
         "regex" => bail!(
-            "regex calc requires the restricted runtime regex module; use includes/exact in L0"
+            "regex calc is not available until the restricted matcher is exposed as a library"
         ),
         "steps" => r.steps.map(|x| x as f64),
         "tool_calls" => Some(trace.matches("- tool:").count() as f64),

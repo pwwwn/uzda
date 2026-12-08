@@ -1288,6 +1288,7 @@ dependencies = [
  "async-stream",
  "axum",
  "reqwest",
+ "ring",
  "rustls",
  "serde",
  "serde-saphyr",
