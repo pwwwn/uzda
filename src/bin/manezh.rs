@@ -75,6 +75,7 @@ fn run(path: PathBuf) -> Result<()> {
             datasets: vec!["train".into(), "select".into()],
         },
     )?;
+    let candidate_hash = hash_file(&harness)?;
     manezh::journal::append(
         &journal,
         &Event::Candidate {
@@ -82,7 +83,7 @@ fn run(path: PathBuf) -> Result<()> {
             id: "c0".into(),
             parent: None,
             way: "baseline".into(),
-            target_hash: hash_file(&harness)?,
+            target_hash: candidate_hash.clone(),
             change_hash: None,
         },
     )?;
@@ -94,18 +95,34 @@ fn run(path: PathBuf) -> Result<()> {
     uzda::validate_manifest(&harness).context("validate candidate harness")?;
     let mut total_tokens = 0;
     for t in tasks {
-        let dir = state.join("runs").join(format!("c0-{}-1", t.id));
-        std::fs::create_dir_all(dir.join("verdicts"))?;
+        let key = manezh::cache::job_key(&candidate_hash, "train+select", &t.id, &t.input, 1);
+        manezh::cache::validate_key(&key)?;
+        let dir = key.dir(&state.join("jobs"));
+        let cached = dir.join("trace.yaml").is_file() && dir.join("usage.yaml").is_file();
         let timeout = std::time::Duration::from_secs(
             t.budget.as_ref().and_then(|b| b.wall).unwrap_or(300.0) as u64,
         );
-        let (r, trace) = if subprocess {
-            tokio_runtime(manezh::run::execute(&uzda_bin, &harness, &t.input, timeout))?
+        let (r, trace) = if cached {
+            let r: manezh::run::Run =
+                serde_saphyr::from_str(&std::fs::read_to_string(dir.join("usage.yaml"))?)?;
+            let trace = std::fs::read_to_string(dir.join("trace.yaml"))?;
+            (r, trace)
         } else {
-            tokio_runtime(manezh::run::execute_in_process(&harness, &t.input, timeout))?
+            let (r, trace) = if subprocess {
+                tokio_runtime(manezh::run::execute(&uzda_bin, &harness, &t.input, timeout))?
+            } else {
+                tokio_runtime(manezh::run::execute_in_process(&harness, &t.input, timeout))?
+            };
+            let temp = state
+                .join("jobs")
+                .join(format!(".{}.tmp-{}", key.0, std::process::id()));
+            std::fs::create_dir_all(temp.join("verdicts"))?;
+            std::fs::write(temp.join("trace.yaml"), &trace)?;
+            std::fs::write(temp.join("usage.yaml"), serde_saphyr::to_string(&r)?)?;
+            manezh::cache::commit_dir(&temp, &dir)?;
+            (r, trace)
         };
-        std::fs::write(dir.join("trace.yaml"), &trace)?;
-        std::fs::write(dir.join("usage.yaml"), serde_saphyr::to_string(&r)?)?;
+        std::fs::create_dir_all(dir.join("verdicts"))?;
         if let Some(n) = r.tokens {
             total_tokens += n;
         }

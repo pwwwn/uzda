@@ -1,3 +1,4 @@
+pub mod cache;
 pub mod calc;
 pub mod hash;
 pub mod index;
