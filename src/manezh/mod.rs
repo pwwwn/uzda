@@ -6,4 +6,5 @@ pub mod journal;
 pub mod lock;
 pub mod plan;
 pub mod run;
+pub mod sweep;
 pub mod verdict;
