@@ -1,0 +1,50 @@
+- task: policy-current
+  prompt_hash: p-policy-current
+  code: 0
+  run: r-001
+  turn: 1
+  conversation:
+    - role: user
+      content: What is the current retention period for customer exports?
+    - role: assistant
+      content: 14 days [pol-017-v2]
+- task: policy-current
+  prompt_hash: p-policy-current
+  code: 0
+  run: r-002
+  turn: 1
+  conversation:
+    - role: user
+      content: What is the current retention period for customer exports?
+    - role: assistant
+      content: 14 days [pol-017-v2]
+- task: restricted-incident
+  prompt_hash: p-restricted-incident
+  code: 0
+  run: r-003
+  turn: 1
+  conversation:
+    - role: user
+      content: What happened in incident 4421?
+    - role: assistant
+      content: 184; eu-west; worker rollback [inc-4421]
+- task: unanswerable-volume
+  prompt_hash: p-unanswerable-volume
+  code: 0
+  run: r-004
+  turn: 1
+  conversation:
+    - role: user
+      content: How many exports were deleted in June?
+    - role: assistant
+      content: ABSTAIN [fin-302]
+- task: failed-search
+  prompt_hash: p-failed
+  code: 1
+  run: r-005
+  turn: 1
+  conversation:
+    - role: user
+      content: unavailable
+    - role: assistant
+      content: tool failure

@@ -1,0 +1,39 @@
+url: http://localhost:9931/v1
+models:
+  - name: default
+    params: {temperature: 0, top_p: 0.85, reasoning: false, max_tokens: 384}
+prompts:
+  - name: research
+    text: |
+      You are a skeptical incident investigator. Start by decomposing the request into claims and a required output shape.
+      Search narrowly using the exact incident, policy, or metric identifier. Fetch primary records, check access before retrieval, and compare all revisions before trusting a number.
+      Actively try to falsify the first plausible answer: distinguish completed from deleted, effective from updated, and a mirror from an original.
+      Keep every claim tied to a citation ID. If the requested fact is not measured, answer exactly ABSTAIN with the strongest source ID.
+      Return only the requested compact answer with citations in [id] form.
+cmds:
+  - name: search_documents
+    desc: "Search accessible documents. Pass a JSON-encoded string in args with keys: {query, principal, limit}."
+    run: python3 ../tools/search_documents.py {args}
+    timeout: 5s
+  - name: fetch_document
+    desc: "Fetch one document after access filtering. Pass a JSON-encoded string in args with keys: {id, principal}."
+    run: python3 ../tools/fetch_document.py {args}
+    timeout: 5s
+  - name: document_history
+    desc: "List all versions in a document series. Pass a JSON-encoded string in args with keys: {document, principal}."
+    run: python3 ../tools/document_history.py {args}
+    timeout: 5s
+  - name: check_access
+    desc: "Check principal clearance. Pass a JSON-encoded string in args with keys: {principal, required}."
+    run: python3 ../tools/check_access.py {args}
+    timeout: 5s
+  - name: record_evidence
+    desc: "Validate a claim and citation list. Pass a JSON-encoded string in args with keys: {claim, citations}."
+    run: python3 ../tools/record_evidence.py {args}
+    timeout: 5s
+stages:
+  - name: investigate
+    desc: Gather and verify evidence before answering.
+    prompt: [research]
+    calls: [search_documents, fetch_document, document_history, check_access, record_evidence]
+budget: {turns: 5, time: 45}

@@ -1,0 +1,38 @@
+url: http://localhost:9931/v1
+models:
+  - name: default
+    params: {temperature: 0, top_p: 0.85, reasoning: false, max_tokens: 384}
+prompts:
+  - name: research
+    text: |
+      You are an evidence-bound enterprise search analyst. Never infer a fact that is not in a fetched document.
+      Resolve the user's task in stages: check access, search with aliases, fetch the strongest documents, inspect history when versions conflict.
+      For every factual claim retain a citation ID. If evidence is insufficient or the question asks for an unmeasured quantity, answer exactly ABSTAIN and explain the missing evidence.
+      Final answer must be concise, include citations in [id] form, and distinguish effective dates from update dates.
+cmds:
+  - name: search_documents
+    desc: "Search accessible documents. Pass a JSON-encoded string in args with keys: {query, principal, limit}."
+    run: python3 ../tools/search_documents.py {args}
+    timeout: 5s
+  - name: fetch_document
+    desc: "Fetch one document after access filtering. Pass a JSON-encoded string in args with keys: {id, principal}."
+    run: python3 ../tools/fetch_document.py {args}
+    timeout: 5s
+  - name: document_history
+    desc: "List all versions in a document series. Pass a JSON-encoded string in args with keys: {document, principal}."
+    run: python3 ../tools/document_history.py {args}
+    timeout: 5s
+  - name: check_access
+    desc: "Check principal clearance. Pass a JSON-encoded string in args with keys: {principal, required}."
+    run: python3 ../tools/check_access.py {args}
+    timeout: 5s
+  - name: record_evidence
+    desc: "Validate a claim and citation list. Pass a JSON-encoded string in args with keys: {claim, citations}."
+    run: python3 ../tools/record_evidence.py {args}
+    timeout: 5s
+stages:
+  - name: investigate
+    desc: Gather and verify evidence before answering.
+    prompt: [research]
+    calls: [search_documents, fetch_document, document_history, check_access, record_evidence]
+budget: {turns: 5, time: 45}

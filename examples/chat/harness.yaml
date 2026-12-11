@@ -1,7 +1,7 @@
 url: http://localhost:9931/v1
 models:
-  - name: precise
-    id: default
+  - name: default
+
     params: {temperature: 0, reasoning: false}
 
 prompts:
@@ -12,7 +12,7 @@ prompts:
 stages:
   - name: conversation
     desc: Answer the participant.
-    model: precise
+    model: default
     prompt: [brief]
 
 budget: {turns: 8, time: 90}

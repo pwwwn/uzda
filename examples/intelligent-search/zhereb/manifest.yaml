@@ -1,0 +1,32 @@
+src:
+  - name: runs
+    path: ../traces/search-runs.yaml
+    on_invalid: skip
+
+stages:
+  - name: successful
+    from: [runs]
+    filter: {code: 0}
+  - name: unique
+    from: [successful]
+    dedup: [task, prompt_hash]
+  - name: split
+    from: [unique]
+    part:
+      by: task
+      salt: search-v1
+      # Zhereb applies thresholds in key order; keep the 67% bucket first.
+      ratios: {a_reference: 0.67, b_holdout: 0.33}
+  - name: reference
+    from: [split]
+    take: a_reference
+  - name: holdout
+    from: [split]
+    take: b_holdout
+  - name: benchmark
+    from: [reference, holdout]
+    exec: python3 scripts/package_benchmark.py {reference} {holdout} {out}
+    to: ../../../.uzda/exports/intelligent-search-benchmark
+
+policy:
+  store: 500MB

@@ -1,0 +1,917 @@
+#![allow(dead_code)]
+
+use anyhow::{Context, Result, bail};
+use ring::digest::{SHA256, digest};
+use serde::Deserialize;
+use serde_json::Value;
+use std::collections::{BTreeMap, BTreeSet};
+
+use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Arena {
+    harnesses: Vec<HarnessRef>,
+    datasets: Vec<DatasetRef>,
+    metrics: Vec<Metric>,
+    #[serde(default)]
+    select: Option<Select>,
+    #[serde(default)]
+    stages: Vec<Stage>,
+    #[serde(default)]
+    sweeps: Vec<Sweep>,
+    budget: Budget,
+}
+#[derive(Debug, Deserialize)]
+struct HarnessRef {
+    name: String,
+    harness: PathBuf,
+}
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DatasetRef {
+    name: String,
+    path: PathBuf,
+}
+#[derive(Debug, Deserialize)]
+struct Task {
+    name: String,
+    input: String,
+    expected: String,
+}
+#[derive(Debug, Deserialize)]
+struct Metric {
+    name: String,
+    calc: String,
+    #[serde(default)]
+    field: Option<String>,
+    #[serde(default)]
+    params: BTreeMap<String, Value>,
+}
+#[derive(Debug, Deserialize)]
+struct Sweep {
+    name: String,
+    #[serde(flatten)]
+    fields: BTreeMap<String, Vec<Value>>,
+}
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Select {
+    #[serde(default, rename = "_checks")]
+    checks: Vec<Check>,
+    by: String,
+    #[serde(default)]
+    tie_break: Vec<String>,
+    keep: usize,
+}
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Stage {
+    #[serde(default)]
+    name: Option<String>,
+    #[serde(default)]
+    stage: Option<String>,
+    #[serde(default, rename = "_checks")]
+    checks: Vec<Check>,
+    by: String,
+    #[serde(default)]
+    tie_break: Vec<String>,
+    keep: usize,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+struct Check {
+    name: String,
+    metric: String,
+    min: Option<f64>,
+    max: Option<f64>,
+}
+#[derive(Debug, Deserialize)]
+struct Budget {
+    candidates: usize,
+    runs: usize,
+    wall: f64,
+}
+#[derive(Clone)]
+struct Candidate {
+    id: String,
+    display_name: String,
+    values: BTreeMap<String, Value>,
+    sweep_labels: BTreeMap<String, String>,
+    harness: Value,
+}
+fn yaml<T: for<'de> Deserialize<'de>>(path: &Path) -> Result<T> {
+    serde_saphyr::from_str(&std::fs::read_to_string(path)?)
+        .with_context(|| format!("parse {}", path.display()))
+}
+fn dump(value: &impl serde::Serialize) -> Result<String> {
+    Ok(serde_saphyr::to_string(value)?)
+}
+struct Dataset {
+    name: String,
+    tasks: Vec<Task>,
+}
+
+fn valid_name(name: &str) -> bool {
+    !name.is_empty()
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+}
+
+fn load_arena(path: &Path) -> Result<(Arena, PathBuf, Vec<Dataset>)> {
+    let arena: Arena = yaml(path)?;
+    let root = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."))
+        .canonicalize()?;
+    let datasets = load_datasets(&arena, &root)?;
+    validate_arena(&arena, &root, task_count(&datasets))?;
+    Ok((arena, root, datasets))
+}
+fn task_count(datasets: &[Dataset]) -> usize {
+    datasets.iter().map(|d| d.tasks.len()).sum()
+}
+
+fn load_datasets(a: &Arena, root: &Path) -> Result<Vec<Dataset>> {
+    if a.datasets.is_empty() {
+        bail!("datasets must not be empty");
+    }
+    let mut names = BTreeSet::new();
+    a.datasets
+        .iter()
+        .map(|d| {
+            if !valid_name(&d.name) || !names.insert(&d.name) {
+                bail!("invalid or duplicate dataset name {:?}", d.name);
+            }
+            let tasks: Vec<Task> = yaml(&root.join(&d.path))?;
+            if tasks.is_empty() {
+                bail!("dataset {} is empty", d.name);
+            }
+            let mut task_names = BTreeSet::new();
+            for task in &tasks {
+                if !valid_name(&task.name) || !task_names.insert(&task.name) {
+                    bail!(
+                        "dataset {}: invalid or duplicate task name {:?}",
+                        d.name,
+                        task.name
+                    );
+                }
+            }
+            Ok(Dataset {
+                name: d.name.clone(),
+                tasks,
+            })
+        })
+        .collect()
+}
+
+fn validate_arena(a: &Arena, root: &Path, tasks: usize) -> Result<()> {
+    if a.harnesses.is_empty() {
+        bail!("harnesses must not be empty");
+    }
+    let mut harness_names = BTreeSet::new();
+    for h in &a.harnesses {
+        if !valid_name(&h.name) || !harness_names.insert(&h.name) {
+            bail!("invalid or duplicate harness name {:?}", h.name);
+        }
+        if !root.join(&h.harness).is_file() {
+            bail!("harness not found: {}", root.join(&h.harness).display())
+        }
+    }
+    let mut metric_names = BTreeSet::new();
+    for metric in &a.metrics {
+        if metric.name.trim().is_empty() || !metric_names.insert(&metric.name) {
+            bail!("duplicate metric {}", metric.name);
+        }
+        if let Some(field) = &metric.field
+            && (metric.calc != "exact_normal" || field != "expected")
+        {
+            bail!(
+                "metric {}: only exact_normal supports field: expected",
+                metric.name
+            );
+        }
+        match metric.calc.as_str() {
+            "length_max" if metric.max_chars().is_none_or(|n| n == 0) => {
+                bail!(
+                    "metric {}: length_max requires positive params.max_chars",
+                    metric.name
+                )
+            }
+            "exact_normal" | "single_line" | "length_max" | "tokens" | "wall" => {}
+            other => bail!("unknown metric {other}"),
+        }
+    }
+    let mut check_names = BTreeSet::new();
+    for check in a
+        .select
+        .as_ref()
+        .map_or(&[][..], |select| select.checks.as_slice())
+    {
+        if check.name.trim().is_empty()
+            || !check_names.insert(&check.name)
+            || !metric_names.contains(&check.metric)
+            || (check.min.is_none() && check.max.is_none())
+            || check
+                .min
+                .into_iter()
+                .chain(check.max)
+                .any(|n| !n.is_finite())
+            || matches!((check.min, check.max), (Some(min), Some(max)) if min > max)
+        {
+            bail!(
+                "invalid select._checks entry {:?}: expected a unique name, declared metric and valid min/max bounds",
+                check.name
+            );
+        }
+    }
+    if a.budget.candidates == 0
+        || a.budget.runs == 0
+        || Duration::try_from_secs_f64(a.budget.wall).map_or(true, |wall| wall.is_zero())
+    {
+        bail!("budget must be finite and positive")
+    }
+    if let Some(select) = &a.select
+        && (select.keep == 0
+            || !metric_names.contains(&select.by)
+            || select
+                .tie_break
+                .iter()
+                .any(|metric| !metric_names.contains(metric)))
+    {
+        bail!("select requires declared by/tie_break metrics and positive keep");
+    }
+    if a.stages.is_empty() && a.select.is_none() {
+        bail!("stages must not be empty");
+    }
+    for (index, stage) in a.stages.iter().enumerate() {
+        let stage_name = stage.name.as_deref().or(stage.stage.as_deref());
+        if stage_name.is_none_or(|name| !valid_name(name)) || stage.keep == 0 {
+            bail!(
+                "stage {} requires a valid name and positive keep",
+                index + 1
+            );
+        }
+        if !metric_names.contains(&stage.by)
+            || stage
+                .tie_break
+                .iter()
+                .any(|metric| !metric_names.contains(metric))
+        {
+            bail!("stage {} requires declared by/tie_break metrics", index + 1);
+        }
+        let mut names = BTreeSet::new();
+        for check in &stage.checks {
+            if check.name.trim().is_empty()
+                || !names.insert(&check.name)
+                || !metric_names.contains(&check.metric)
+                || (check.min.is_none() && check.max.is_none())
+            {
+                bail!("invalid check in stage {}", index + 1);
+            }
+        }
+    }
+    let count = sweep::candidate_count(&a.sweeps, a.harnesses.len())?;
+    if count > a.budget.candidates {
+        bail!(
+            "candidate count {count} exceeds budget.candidates {}",
+            a.budget.candidates
+        )
+    }
+    if count.checked_mul(tasks).is_none_or(|n| n > a.budget.runs) {
+        bail!("run count exceeds budget.runs")
+    }
+    Ok(())
+}
+fn effective_stages(a: &Arena) -> Vec<Stage> {
+    if !a.stages.is_empty() {
+        return a.stages.clone();
+    }
+    vec![Stage {
+        name: Some("select".into()),
+        stage: None,
+        checks: a
+            .select
+            .as_ref()
+            .map_or_else(Vec::new, |select| select.checks.clone()),
+        by: a
+            .select
+            .as_ref()
+            .map_or_else(String::new, |select| select.by.clone()),
+        tie_break: a
+            .select
+            .as_ref()
+            .map_or_else(Vec::new, |select| select.tie_break.clone()),
+        keep: a.select.as_ref().map_or(1, |select| select.keep),
+    }]
+}
+
+fn stage_label(stage: &Stage, index: usize) -> &str {
+    stage
+        .name
+        .as_deref()
+        .or(stage.stage.as_deref())
+        .unwrap_or(if index == 0 { "select" } else { "stage" })
+}
+
+fn stage_candidates(a: &Arena, stage: &Stage, ranked: &[Rank<'_>]) -> Vec<String> {
+    let mut rows: Vec<_> = ranked
+        .iter()
+        .filter(|row| {
+            row.eligible
+                && row.metrics[&stage.by].is_some()
+                && stage.checks.iter().all(|check| {
+                    row.metrics
+                        .get(&check.metric)
+                        .copied()
+                        .flatten()
+                        .is_some_and(|value| {
+                            check.min.is_none_or(|min| value >= min)
+                                && check.max.is_none_or(|max| value <= max)
+                        })
+                })
+        })
+        .collect();
+    let order: Vec<_> = std::iter::once(&stage.by)
+        .chain(&stage.tie_break)
+        .map(|name| {
+            a.metrics
+                .iter()
+                .find(|metric| metric.name == *name)
+                .expect("validated metric")
+        })
+        .collect();
+    rows.sort_by(|left, right| {
+        order
+            .iter()
+            .map(
+                |metric| match (left.metrics[&metric.name], right.metrics[&metric.name]) {
+                    (Some(left), Some(right)) if metric.is_check() => right.total_cmp(&left),
+                    (Some(left), Some(right)) => left.total_cmp(&right),
+                    (Some(_), None) => std::cmp::Ordering::Less,
+                    (None, Some(_)) => std::cmp::Ordering::Greater,
+                    (None, None) => std::cmp::Ordering::Equal,
+                },
+            )
+            .find(|ordering| !ordering.is_eq())
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
+    rows.into_iter()
+        .take(stage.keep)
+        .map(|row| row.name.to_owned())
+        .collect()
+}
+
+fn apply_tournament(
+    a: &Arena,
+    ranked: &mut [Rank<'_>],
+    candidates: &[Candidate],
+    output: &mut output::Output,
+) -> Result<Vec<String>> {
+    let stages = effective_stages(a);
+    let mut survivors: Vec<String> = ranked.iter().map(|row| row.name.to_owned()).collect();
+    let metric_names: Vec<_> = a.metrics.iter().map(|metric| metric.name.clone()).collect();
+    let candidate_rows: Vec<_> = candidates
+        .iter()
+        .enumerate()
+        .map(|(index, candidate)| (candidate.id.as_str(), index + 1))
+        .collect();
+    for (index, stage) in stages.iter().enumerate() {
+        let pool: Vec<_> = ranked
+            .iter()
+            .filter(|row| survivors.iter().any(|name| name == row.name))
+            .cloned()
+            .collect();
+        let selected = stage_candidates(a, stage, &pool);
+        let ranked_rows: Vec<_> = pool.iter().map(|row| (row.name, &row.metrics)).collect();
+        output.stage_table(
+            stage_label(stage, index),
+            &selected,
+            &ranked_rows,
+            &candidate_rows,
+            &metric_names,
+        )?;
+        survivors = selected;
+        if survivors.is_empty() {
+            break;
+        }
+    }
+    Ok(survivors)
+}
+
+fn hash_bytes(bytes: &[u8]) -> String {
+    let d = digest(&SHA256, bytes);
+    d.as_ref().iter().map(|b| format!("{b:02x}")).collect()
+}
+fn candidates(a: &Arena, root: &Path) -> Result<Vec<Candidate>> {
+    let mut candidates = Vec::new();
+    for base in &a.harnesses {
+        let path = root.join(&base.harness);
+        let harness: Value = yaml(&path)?;
+        if !harness.is_object() {
+            bail!("harness {} must be a mapping", path.display());
+        }
+        candidates.extend(
+            sweep::expand(&base.name, harness, &a.sweeps)
+                .with_context(|| format!("expand {}", path.display()))?,
+        );
+    }
+    Ok(candidates)
+}
+
+fn apply_provider_overrides(harness: &mut Value) -> Result<()> {
+    let override_value = |name| std::env::var(name).ok().filter(|v| !v.trim().is_empty());
+    let legacy = harness.get("model").is_some() && harness.get("url").is_none();
+    if let Some(url) = override_value("PROVIDER_URL") {
+        if legacy {
+            harness["model"]["url"] = Value::String(url);
+        } else {
+            harness["url"] = Value::String(url);
+        }
+    }
+    if let Some(model) = override_value("PROVIDER_MODEL") {
+        if legacy {
+            harness["model"]["name"] = Value::String(model);
+        } else if let Some(profile) = harness
+            .pointer_mut("/models/0")
+            .and_then(Value::as_object_mut)
+        {
+            profile.insert("id".into(), Value::String(model));
+        } else {
+            harness["models"] = serde_json::json!([{"name": "default", "id": model}]);
+        }
+    }
+    Ok(())
+}
+
+fn uzda_binary() -> PathBuf {
+    if let Some(bin) = std::env::var_os("UZDA_BIN").filter(|p| !p.is_empty()) {
+        return PathBuf::from(bin);
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        let sibling = exe.with_file_name(format!("uzda{}", std::env::consts::EXE_SUFFIX));
+        if sibling.is_file() {
+            return sibling;
+        }
+    }
+    PathBuf::from("uzda")
+}
+fn run_id() -> String {
+    let n = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    format!("{}-{n}Z", std::process::id())
+}
+
+fn state_dir() -> std::io::Result<PathBuf> {
+    if let Some(path) = std::env::var_os("UZDA_STATE_DIR") {
+        return Ok(PathBuf::from(path).join("ryskati"));
+    }
+    if let Some(home) = std::env::var_os("HOME") {
+        let path = PathBuf::from(home).join(".uzda");
+        if path.is_dir() {
+            return Ok(path.join("ryskati"));
+        }
+    }
+    Ok(std::env::current_dir()?.join(".uzda/ryskati"))
+}
+mod output;
+#[path = "mod.rs"]
+mod ryskati;
+mod sweep;
+
+fn main() -> Result<()> {
+    let mut args = std::env::args().skip(1);
+    let cmd = args.next().unwrap_or_else(|| "help".into());
+    let path = PathBuf::from(args.next().unwrap_or_else(|| "ryskati/arena.yaml".into()));
+    match cmd.as_str() {
+        "validate" => {
+            let (a, root, datasets) = load_arena(&path)?;
+            let cs = candidates(&a, &root)?;
+            println!(
+                "valid: {} candidates, {} tasks",
+                cs.len(),
+                task_count(&datasets)
+            );
+            Ok(())
+        }
+        "plan" => plan(&path),
+        "run" => run(&path),
+        "help" | "--help" => {
+            println!("ryskati validate|plan|run <arena.yaml>");
+            Ok(())
+        }
+        x => bail!("unknown command {x}"),
+    }
+}
+fn plan(path: &Path) -> Result<()> {
+    let (a, root, datasets) = load_arena(path)?;
+    let cs = candidates(&a, &root)?;
+    println!("candidates:");
+    for c in &cs {
+        println!("  {}", c.id)
+    }
+    println!("runs: {}", cs.len() * task_count(&datasets));
+    println!(
+        "budget: candidates={}, runs={}, wall={}s",
+        a.budget.candidates, a.budget.runs, a.budget.wall
+    );
+
+    Ok(())
+}
+fn run(path: &Path) -> Result<()> {
+    tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()?
+        .block_on(run_arena(path))
+}
+
+async fn run_arena(path: &Path) -> Result<()> {
+    ryskati::run::reset_interrupts();
+    let (a, root, datasets) = load_arena(path)?;
+    let mut candidates = candidates(&a, &root)?;
+    for candidate in &mut candidates {
+        apply_provider_overrides(&mut candidate.harness)?;
+    }
+    let rid = run_id();
+    let run_root = state_dir()?.join("runs").join(&rid);
+    let candidate_root = run_root.join("candidates");
+    std::fs::create_dir_all(&candidate_root)?;
+    let tools = root.join("tools");
+    if tools.is_dir() {
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&tools, candidate_root.join("tools"))?;
+    }
+    let wall = Duration::try_from_secs_f64(a.budget.wall)?;
+    let uzda = uzda_binary();
+    let total = candidates.len() * task_count(&datasets);
+    let mut output = output::Output::stdout();
+    output.stage_only();
+    output.comment(&format!(
+        "ryskati: {rid}\nbudget: {} candidates, {} runs, {}s wall",
+        a.budget.candidates, a.budget.runs, a.budget.wall
+    ))?;
+    let legend: Vec<_> = candidates
+        .iter()
+        .enumerate()
+        .map(|(index, candidate)| {
+            (
+                index + 1,
+                candidate
+                    .id
+                    .split('.')
+                    .next()
+                    .unwrap_or(candidate.id.as_str()),
+                &candidate.sweep_labels,
+            )
+        })
+        .collect();
+    output.candidates_table(&legend)?;
+    let start = std::time::Instant::now();
+    let mut ranked = Vec::new();
+    let mut done = 0;
+    let mut skipped = 0;
+    let mut selected = Vec::new();
+    for (candidate_index, candidate) in candidates.iter().enumerate() {
+        let cdir = candidate_root.join(&candidate.id);
+        std::fs::create_dir_all(&cdir)?;
+        let harness_path = cdir.join("harness.yaml");
+        let hs = dump(&candidate.harness)?;
+        std::fs::write(&harness_path, &hs)?;
+        let parent = candidate.id.split('.').next().unwrap_or(&candidate.id);
+        let origin = serde_json::json!({"id":candidate.id,"parent":parent,"sweeps":candidate.values,"harness_hash":format!("sha256:{}",hash_bytes(hs.as_bytes())),"created":rid});
+        std::fs::write(cdir.join("origin.yaml"), dump(&origin)?)?;
+        let child_timeout = candidate
+            .harness
+            .pointer("/budget/time")
+            .and_then(Value::as_u64)
+            .map(|seconds| Duration::from_secs(seconds.saturating_add(5)))
+            .unwrap_or(Duration::from_secs(60));
+
+        let mut aggregate = vec![Aggregate::default(); a.metrics.len()];
+        let mut complete = true;
+        let mut interrupted = false;
+        let mut attempted = 0;
+        for dataset in &datasets {
+            let label = format!("#{} / {}", candidate_index + 1, dataset.name);
+            let progress = std::cell::Cell::new(0);
+            let ran = output.working(&label, &progress, dataset.tasks.len(), async {
+                for task in &dataset.tasks {
+                    let remaining = wall.saturating_sub(start.elapsed());
+                    if remaining.is_zero() { break; }
+                    let begun = std::time::Instant::now();
+                    let result = ryskati::run::execute(&uzda, &harness_path, &task.input, child_timeout.min(remaining)).await;
+                    let (usage, trace, error) = match result {
+                        Ok((usage, trace)) => {
+                            let error = (usage.status != ryskati::run::RunStatus::Ok)
+                                .then(|| usage.reason.clone().unwrap_or_else(|| "child_failed".into()));
+                            (usage, trace, error)
+                        }
+                        Err(e) => (ryskati::run::Run {
+                            status: ryskati::run::RunStatus::Failed,
+                            answer: None, steps: None, tokens: None,
+                            wall: begun.elapsed().as_secs_f64(),
+                            reason: Some(format!("{e:#}")),
+                        }, String::new(), Some("runner_error".into())),
+                    };
+                    if error.as_deref() == Some("abort") {
+                        bail!("interrupted");
+                    }
+                    if error.as_deref() == Some("interrupted") {
+                        interrupted = true;
+                        break;
+                    }
+                    let mut checks = BTreeMap::new();
+                    for (metric, combined) in a.metrics.iter().zip(&mut aggregate) {
+                        let answer = usage.answer.as_deref().filter(|_| error.is_none());
+                        let check = answer.and_then(|answer| metric.check(answer, &task.expected));
+                        if metric.is_check() { checks.insert(&metric.name, check); }
+                        let value = match metric.calc.as_str() {
+                            "tokens" => usage.tokens.map(|n| n as f64),
+                            "wall" => Some(usage.wall),
+                            _ => check.map(|value| if value { 1.0 } else { 0.0 }),
+                        };
+                        combined.add(value);
+                    }
+                    let dir = run_root.join("results").join(&candidate.id).join(&dataset.name).join(&task.name);
+                    std::fs::create_dir_all(&dir)?;
+                    std::fs::write(dir.join("trace.yaml"), trace)?;
+                    std::fs::write(dir.join("usage.yaml"), dump(&usage)?)?;
+                    if let Some(answer) = &usage.answer { std::fs::write(dir.join("answer.txt"), answer)?; }
+                    let record = serde_json::json!({"task":task.name,"dataset":dataset.name,"candidate":candidate.id,"expected":task.expected,"actual":usage.answer,"checks":checks,"error":error});
+                    std::fs::write(dir.join("metric.yaml"), dump(&record)?)?;
+                    complete &= error.is_none();
+                    progress.set(progress.get() + 1);
+                }
+                Ok::<_, anyhow::Error>(progress.get())
+            }).await??;
+            done += ran;
+            attempted += ran;
+            complete &= ran == dataset.tasks.len();
+            if interrupted || ran != dataset.tasks.len() {
+                break;
+            }
+        }
+        if interrupted {
+            skipped += task_count(&datasets) - attempted;
+            output.comment(&format!(
+                "interrupted: skipping candidate {}\nresume: continuing with the next candidate",
+                candidate_index + 1
+            ))?;
+            continue;
+        }
+        let metrics: BTreeMap<_, _> = metric_values(&a, &aggregate, task_count(&datasets))
+            .into_iter()
+            .collect();
+        let checks: Vec<_> = effective_stages(&a)
+            .first()
+            .map_or(&[][..], |stage| stage.checks.as_slice())
+            .iter()
+            .map(|check| {
+                let passed = metrics[&check.metric].is_some_and(|v| {
+                    check.min.is_none_or(|n| v >= n) && check.max.is_none_or(|n| v <= n)
+                });
+                (check.name.clone(), passed)
+            })
+            .collect();
+        let eligible = complete
+            && checks.iter().all(|(_, passed)| *passed)
+            && effective_stages(&a)
+                .first()
+                .is_some_and(|stage| metrics.get(&stage.by).is_some_and(Option::is_some));
+        ranked.push(Rank {
+            name: &candidate.id,
+            metrics,
+            checks: checks.into_iter().collect(),
+            eligible,
+        });
+        // Emit the current tournament snapshot as soon as this candidate is complete.
+        selected = apply_tournament(&a, &mut ranked, &candidates, &mut output)?;
+        if wall.saturating_sub(start.elapsed()).is_zero() {
+            break;
+        }
+    }
+    let finished = done + skipped == total;
+    let selected = write_reports(&run_root, &a, &rid, &ranked, finished, &selected)?;
+    let selected_numbers: Vec<String> = selected
+        .iter()
+        .filter_map(|id| candidates.iter().position(|candidate| candidate.id == *id))
+        .map(|index| (index + 1).to_string())
+        .collect();
+    let winner = selected_numbers
+        .first()
+        .map(String::as_str)
+        .unwrap_or("none");
+
+    output.comment(&format!(
+        "runs: {done}/{total}\nwinner: {winner}\nselected: {}\nreport: {}",
+        if selected_numbers.is_empty() {
+            "none".into()
+        } else {
+            selected_numbers.join(", ")
+        },
+        run_root.join("report.md").display()
+    ))?;
+    if !finished {
+        bail!("arena stopped before completing the run budget");
+    }
+    if selected.is_empty() {
+        bail!("no candidate met the selection requirements");
+    }
+    Ok(())
+}
+
+#[derive(Clone, Copy, Default)]
+struct Aggregate {
+    sum: f64,
+    measured: usize,
+}
+
+impl Aggregate {
+    fn add(&mut self, value: Option<f64>) {
+        if let Some(value) = value {
+            self.sum += value;
+            self.measured += 1;
+        }
+    }
+}
+
+fn metric_values(
+    a: &Arena,
+    aggregates: &[Aggregate],
+    expected: usize,
+) -> Vec<(String, Option<f64>)> {
+    a.metrics
+        .iter()
+        .zip(aggregates)
+        .map(|(metric, aggregate)| {
+            let value = (aggregate.measured == expected && expected != 0)
+                .then(|| aggregate.sum / expected as f64)
+                .filter(|v| v.is_finite());
+            (metric.name.clone(), value)
+        })
+        .collect()
+}
+
+impl Metric {
+    fn is_check(&self) -> bool {
+        matches!(
+            self.calc.as_str(),
+            "exact_normal" | "single_line" | "length_max"
+        )
+    }
+    fn max_chars(&self) -> Option<u64> {
+        self.params.get("max_chars").and_then(Value::as_u64)
+    }
+    fn check(&self, answer: &str, expected: &str) -> Option<bool> {
+        match self.calc.as_str() {
+            "exact_normal" => Some(normalize(answer) == normalize(expected)),
+            "single_line" => Some(single_line(answer)),
+            "length_max" => Some(
+                self.max_chars()
+                    .is_some_and(|max| answer.trim().chars().count() as u64 <= max),
+            ),
+            _ => None,
+        }
+    }
+}
+
+fn single_line(answer: &str) -> bool {
+    let answer = answer.trim();
+    if answer.is_empty()
+        || answer
+            .chars()
+            .any(|c| matches!(c, '\n' | '\r' | '\u{85}' | '\u{2028}' | '\u{2029}'))
+    {
+        return false;
+    }
+    let lower = answer.to_lowercase();
+    !["ответ", "answer"].iter().any(|prefix| {
+        lower.strip_prefix(prefix).is_some_and(|rest| {
+            rest.chars()
+                .next()
+                .is_none_or(|c| !c.is_alphanumeric() && c != '_')
+        })
+    })
+}
+
+fn normalize(s: &str) -> String {
+    s.split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_lowercase()
+}
+#[derive(Clone, serde::Serialize)]
+struct Rank<'a> {
+    name: &'a str,
+    metrics: BTreeMap<String, Option<f64>>,
+    checks: BTreeMap<String, bool>,
+    eligible: bool,
+}
+
+fn rank(a: &Arena, ranked: &mut [Rank<'_>]) {
+    let stage = effective_stages(a)
+        .into_iter()
+        .next()
+        .expect("validated stages");
+    let order: Vec<_> = std::iter::once(&stage.by)
+        .chain(&stage.tie_break)
+        .map(|name| {
+            a.metrics
+                .iter()
+                .find(|m| m.name == *name)
+                .expect("validated rank metric")
+        })
+        .collect();
+    ranked.sort_by(|x, y| {
+        y.eligible
+            .cmp(&x.eligible)
+            .then_with(|| {
+                order
+                    .iter()
+                    .map(
+                        |metric| match (x.metrics[&metric.name], y.metrics[&metric.name]) {
+                            (Some(x), Some(y)) if metric.is_check() => y.total_cmp(&x),
+                            (Some(x), Some(y)) => x.total_cmp(&y),
+                            (Some(_), None) => std::cmp::Ordering::Less,
+                            (None, Some(_)) => std::cmp::Ordering::Greater,
+                            (None, None) => std::cmp::Ordering::Equal,
+                        },
+                    )
+                    .find(|cmp| !cmp.is_eq())
+                    .unwrap_or(std::cmp::Ordering::Equal)
+            })
+            .then(x.name.cmp(y.name))
+    });
+}
+
+fn write_reports<'a>(
+    root: &Path,
+    a: &Arena,
+    rid: &str,
+    ranked: &[Rank<'a>],
+    complete: bool,
+    selected: &[String],
+) -> Result<Vec<&'a str>> {
+    use std::fmt::Write as _;
+    let selected_refs: Vec<_> = selected
+        .iter()
+        .filter(|_| complete)
+        .filter_map(|id| ranked.iter().find(|row| row.name == id).map(|row| row.name))
+        .collect();
+    let winner = selected_refs.first().copied();
+    let best = serde_json::json!({"run_id":rid,"winner":winner,"selected":selected_refs,"candidates":ranked});
+    std::fs::write(root.join("best.yaml"), dump(&best)?)?;
+    let mut md = format!(
+        "# Ryskati run\n\n- Run: `{rid}`\n- Effective provider configuration: `candidates/<candidate>/harness.yaml`\n\n## Ranking\n\n| Candidate "
+    );
+    for metric in &a.metrics {
+        write!(md, "| {} ", markdown_cell(&metric.name))?;
+    }
+    let checks: Vec<_> = effective_stages(a)
+        .into_iter()
+        .flat_map(|stage| stage.checks)
+        .collect();
+    for check in &checks {
+        write!(md, "| {} ", markdown_cell(&check.name))?;
+    }
+    md.push_str("| Selection |\n|---|");
+    md.push_str(&"---:|".repeat(a.metrics.len() + checks.len() + 1));
+    md.push('\n');
+    for row in ranked {
+        write!(md, "| {} ", row.name)?;
+        for metric in &a.metrics {
+            write!(
+                md,
+                "| {} ",
+                row.metrics[&metric.name].map_or_else(|| "—".into(), |v| format!("{v:.4}"))
+            )?;
+        }
+        for check in &checks {
+            write!(
+                md,
+                "| {} ",
+                row.checks.get(&check.name).copied().unwrap_or(false)
+            )?;
+        }
+        let outcome = if selected.iter().any(|candidate| candidate == row.name) {
+            "selected"
+        } else if row.eligible {
+            "not selected"
+        } else {
+            "rejected"
+        };
+        writeln!(md, "| {outcome} |")?;
+    }
+    writeln!(md, "\n## Winner\n\n`{}`", winner.unwrap_or("none"))?;
+    std::fs::write(root.join("report.md"), md)?;
+    Ok(selected_refs)
+}
+
+fn markdown_cell(name: &str) -> String {
+    name.replace('|', "\\|").replace(['\n', '\r'], " ")
+}

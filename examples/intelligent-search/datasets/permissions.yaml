@@ -1,0 +1,5 @@
+[
+  {"principal":"public-analyst","clearance":"public"},
+  {"principal":"incident-responder","clearance":"restricted"},
+  {"principal":"finance-analyst","clearance":"public"}
+]

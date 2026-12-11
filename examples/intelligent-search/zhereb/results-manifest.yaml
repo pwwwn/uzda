@@ -1,0 +1,29 @@
+src:
+  - name: runs
+    path: runs.yaml
+    on_invalid: skip
+
+stages:
+  - name: unique
+    from: [runs]
+    dedup: [task, prompt_hash]
+  - name: split
+    from: [unique]
+    part:
+      by: task
+      salt: search-v1
+      # Zhereb applies thresholds in key order; keep the 67% bucket first.
+      ratios: {a_reference: 0.67, b_holdout: 0.33}
+  - name: reference
+    from: [split]
+    take: a_reference
+  - name: holdout
+    from: [split]
+    take: b_holdout
+  - name: benchmark
+    from: [reference, holdout]
+    exec: python3 scripts/package_benchmark.py {reference} {holdout} {out}
+    to: benchmark
+
+policy:
+  store: 500MB

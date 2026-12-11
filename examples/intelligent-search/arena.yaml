@@ -1,0 +1,53 @@
+harnesses:
+  - name: strict
+    harness: harnesses/strict-research.yaml
+  - name: adversarial
+    harness: harnesses/adversarial-research.yaml
+
+datasets:
+  - name: search
+    path: tasks.yaml
+
+metrics:
+  - name: exact
+    calc: exact_normal
+    field: expected
+  - name: single_line
+    calc: single_line
+  - name: concise
+    calc: length_max
+    params:
+      max_chars: 240
+  - name: tokens
+    calc: tokens
+  - name: wall
+    calc: wall
+
+sweeps:
+  - name: temperature
+    models[default].params.temperature: [0.0, 0.2]
+  - name: prompt
+    prompts[research].text:
+      - |
+        Verify in order: always pass the exact named principal to the search tools, retrieve documents, and compare effective dates when evidence conflicts. Prefer the original policy over a mirror. A report of completions is not evidence of deletions. Render one line using the question's requested units. Separate multiple values with '; ' but use only a space before the final [source-id]. If unmeasured, output ABSTAIN [source-id].
+      - |
+        Start with a short, distinctive search query. For incident questions use the incident number; for policy or volume use the core subject. Fetch only if the search result lacks the evidence needed to answer. Pass the exact named principal to every retrieval call. Return one line in the requested units. Use semicolons only between multiple values and a space before the bracketed source ID. For insufficient evidence use ABSTAIN [source-id].
+      - |
+        Try to disprove your initial answer before reporting it: check for superseded policies, copied documents, and metrics that measure a different event. Never infer one measurement from another. Pass the exact named principal to every retrieval call. Output one line in the requested units. Separate multiple values with '; ', never before the final [source-id]. If unmeasured, output ABSTAIN [source-id].
+
+stages:
+  - stage: screen
+    _checks:
+      - {name: quality, metric: exact, min: 0.3}
+    by: exact
+    tie_break: [tokens, wall]
+    keep: 3
+  - stage: final
+    by: exact
+    tie_break: [concise, wall]
+    keep: 1
+
+budget:
+  candidates: 12
+  runs: 108
+  wall: 1800

@@ -1,0 +1,8 @@
+[package]
+name = "manezh"
+version = "0.1.0"
+edition = "2024"
+
+[[bin]]
+name = "manezh"
+path = "src/main.rs"

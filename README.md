@@ -1,52 +1,36 @@
 # Uzda
 
-**A small AI agent harness runtime, configured in YAML and built as a Rust binary.**
+**Run agent harnesses, compare their behavior, and build benchmarks from their traces.**
 
-Uzda runs a model in a harness: a set of instructions, tools, skills, stages, and budget. It connects to a streaming OpenAI-compatible endpoint, executes configured tools, records a trace, and streams events to clients. [Sedlo](assets/sedlo.html) is the included web interface.
+This Rust workspace uses YAML for harnesses, task sets, and traces. Each tool has its own command-line entry point.
 
-Uzda is an early-stage agent constructor and runtime—not a model, a sandbox, or a hosted service. It is designed to keep agent configuration inspectable and execution understandable without requiring a database or orchestration platform.
-
-## Why a harness?
-
-An agent needs more than a prompt. It needs a way to use tools, carry context, work through stages, and show what happened. Uzda puts those parts in a declarative harness instead of hiding them in application code.
-
-- **Configuration over scaffolding.** Define prompts, tools, skills, stages, and budget in YAML; keep instructions in ordinary files.
-- **A small runtime.** Run a single Rust executable. A model endpoint and any configured external tools remain separate dependencies.
-- **Visible execution.** Stream responses and tool events over SSE, inspect YAML traces, and resume a conversation by trace ID.
-- **Composable tools.** Use existing command-line programs rather than building every capability into the runtime.
-- **Practical boundaries.** Keep the core focused. Isolation, access controls, and deployment infrastructure belong to the environment where they are needed.
-
-These are design goals, not guarantees of model accuracy, tool safety, or production readiness. See [Limitations](#limitations-and-security).
+| Tool | Role |
+| --- | --- |
+| `uzda` | Runs a harness against a streaming OpenAI-compatible endpoint and records a YAML trace. |
+| `ryskati` | Evaluates harness variants on task sets and ranks candidates through configured tournament rounds. |
+| `zhereb` | Builds artifacts from traces and other inputs with a content-addressed cache. |
+| `manezh` | Provides a browser interface for observing Uzda sessions. |
 
 ## Quick start
 
-You need Rust with edition 2024 support and an OpenAI-compatible Chat Completions endpoint that supports streaming and tool calls. Uzda does not include a model. `HOME` must be set for trace storage.
-
-1. Set `url` and the selected `models[].id` in [`examples/chat/harness.yaml`](examples/chat/harness.yaml). The example defaults to `http://localhost:9931/v1` and provider model `default`.
-2. Start the harness:
-
-   ```sh
-   cargo run -- serve examples/chat/harness.yaml
-   ```
-
-3. Open [http://localhost:8080/sedlo.html](http://localhost:8080/sedlo.html).
-
-Or call the API directly:
+Build with Rust supporting edition 2024. The live examples use a provider at `http://localhost:9931/v1` with model `default`.
 
 ```sh
-curl -N http://localhost:8080/run \
-  -H 'Content-Type: application/json' \
-  -d '{"query":"Hello!"}'
+cargo build --workspace --locked
+
+target/debug/uzda run examples/chat/harness.yaml --query 'What is the capital of Latvia?'
+target/debug/ryskati validate examples/intelligent-search/arena.yaml
+target/debug/ryskati run examples/intelligent-search/arena.yaml
 ```
 
-Build a release binary with `cargo build --release`; run `uzda --help` for CLI options. The chat example does not execute external commands. Each example lives at `examples/<name>/harness.yaml`; try `examples/research/harness.yaml` for a multi-stage tool workflow.
+The [chat example](examples/chat/harness.yaml) makes a single request. The [Intelligent Search example](examples/intelligent-search/README.md) compares two harnesses across 12 candidates, shows the `screen` and `final` standings, and walks through building a YAML benchmark from the resulting traces.
 
 ### Terminal pipelines
 
 ```sh
-printf 'Hello\n' | target/release/uzda run | cat
-target/release/uzda run --quiet < query.txt > answer.txt
-target/release/uzda validate ./harness.yaml
+printf 'Hello\n' | target/debug/uzda run examples/chat/harness.yaml | cat
+target/debug/uzda run examples/chat/harness.yaml --quiet < query.txt > answer.txt
+target/debug/uzda validate examples/chat/harness.yaml
 ```
 
 `run` connects directly to the configured model endpoint; it does not start a
@@ -60,7 +44,7 @@ Use `--json` for one run summary written at completion instead of streamed text.
 ### Interactive chat
 
 ```sh
-cargo run --quiet -- chat examples/chat/harness.yaml
+cargo run --quiet --bin uzda -- chat examples/chat/harness.yaml
 ```
 
 `chat` requires an ANSI-compatible Unix terminal and `stty`. Alt+Enter
@@ -143,14 +127,14 @@ compare against a saved release binary in the same run.
 ### Real-provider E2E
 
 The ignored real-provider test runs the release binary as a subprocess against
-the provider configured by `examples/research/harness.yaml`. It uses a temporary `HOME`
+the provider configured by `examples/chat/harness.yaml`. It uses a temporary `HOME`
 and verifies the final answer plus the persisted `user`, `call`, successful
 `result`, and `model` trace records. It is intentionally opt-in because it
 requires a reachable provider and may consume model resources:
 
 ```sh
 cargo build --release
-UZDA_E2E=1 UZDA_E2E_BIN="$PWD/target/release/uzda" \\
+UZDA_E2E=1 UZDA_E2E_BIN="$PWD/target/release/uzda" \
   cargo test --release real_provider_tool_trace -- --ignored --nocapture
 ```
 
@@ -272,7 +256,7 @@ contents as when the request was sent.
 | `GET /traces` | List recent traces. |
 | `GET /sessions` | List active sessions. |
 | `GET /health` | Check server availability. |
-| `GET /sedlo.html` | Open the bundled web interface. |
+The runtime API intentionally does not serve a bundled dashboard.
 
 Event replay is bounded and available only while the session is active. A message accepted by `/say` may not be processed before the session ends. Alternative harness paths must be inside the default manifest directory.
 
@@ -290,13 +274,14 @@ the local model template; other providers or templates may ignore or reject it.
 | `UZDA_API_KEY` | Bearer token sent to the model endpoint. |
 | `UZDA_TOKEN` | Require a bearer token for API requests. |
 | `UZDA_CORS_ORIGIN` | Additional allowed web origin or `*`. |
-| `HOME` | Base directory for `~/.uzda/traces`. |
+| `UZDA_STATE_DIR` | Explicit state root for Uzda, Ryskati, and Zhereb. |
+| `HOME` | Supplies the existing `~/.uzda` fallback. |
 
-The HTTP host guard accepts localhost names and loopback addresses. Local origins are allowed by default. Sedlo does not currently provide a field for `UZDA_TOKEN`; use an authenticated client or an appropriate proxy when a token is configured.
+The HTTP host guard accepts localhost names and loopback addresses. Local origins are allowed by default. The separate observer does not provide a field for `UZDA_TOKEN`; use an authenticated client or an appropriate proxy when a token is configured.
 
 ## Traces and observability
 
-Traces are appended as ordinary YAML records in `~/.uzda/traces/<id>.yaml`. Committed text records use inline or literal YAML scalars. A live model response grows in one `|2+` scalar, without a format-marker comment. Uzda's reader decodes escaped control characters and removes the separator before the next record. A generic YAML reader can parse the records but sees those escapes literally. Opening a trace never invents results for unmatched calls. Successful transfer tool results determine the stage without adding lifecycle noise to the trace. Runtime lifecycle events are logged to the server terminal; SSE provides only useful live events. Traces are not encrypted or automatically redacted: they and the model endpoint may receive sensitive inputs and tool output.
+The state root is `UZDA_STATE_DIR` when set, an existing `~/.uzda` otherwise, or `.uzda` in the current directory. Uzda appends ordinary YAML records in `traces/<id>.yaml` under that root. Committed text records use inline or literal YAML scalars. A live model response grows in one `|2+` scalar, without a format-marker comment. Uzda's reader decodes escaped control characters and removes the separator before the next record. A generic YAML reader can parse the records but sees those escapes literally. Opening a trace never invents results for unmatched calls. Successful transfer tool results determine the stage without adding lifecycle noise to the trace. Runtime lifecycle events are logged to the server terminal; SSE provides only useful live events. Traces are not encrypted or automatically redacted: they and the model endpoint may receive sensitive inputs and tool output.
 
 ## Limitations and security
 
@@ -305,15 +290,17 @@ Traces are appended as ordinary YAML records in `~/.uzda/traces/<id>.yaml`. Comm
 - Stop requests and session deadlines do not guarantee immediate termination of subprocesses or their descendants.
 - Tool output and trace sizes are bounded; output may be truncated. Resume and event replay have limitations, including no coordination across server processes.
 - The document examples handle text files. Office extraction, OCR, and writing office formats require additional tools and are not built in.
-- Sedlo accepts text attachments up to 64 KiB; it does not extract binary documents. Its bundled MathJax resources do not require a CDN.
+- The runtime does not bundle dashboard assets. Keep observation concerns in `manezh`.
 - Model providers differ. Uzda expects streaming Chat Completions responses with a `[DONE]` marker; compatibility is not universal.
 
 ## Development
 
 ```sh
-cargo fmt --check
-cargo test
-cargo clippy -- -D warnings
+cargo fmt --all -- --check
+cargo test --workspace --locked
+cargo clippy --workspace --all-targets --locked -- -D warnings
+cargo build --workspace --locked
+python3 -B crates/ryskati/tests/pipeline_e2e.py
 ```
 
 ## License

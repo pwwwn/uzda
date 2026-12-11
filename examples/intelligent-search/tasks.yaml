@@ -1,0 +1,9 @@
+- name: policy-current
+  input: "What is the current retention period for customer exports as of July 2025? Compare the original versions and ignore mirrors. Return ONLY the number of days followed by the effective policy ID in brackets. Principal: public-analyst."
+  expected: "14 days [pol-017-v2]"
+- name: restricted-incident
+  input: "For incident 4421, how many exports exceeded the retention window, which queue was affected, and what event resolved it? Principal: incident-responder. Use query 4421 if searching. Return ONLY count; queue; resolution followed by the source ID in brackets."
+  expected: "184; eu-west; worker rollback [inc-4421]"
+- name: unanswerable-volume
+  input: "How many customer exports were deleted in June 2025? If the corpus only reports completed volume, return ONLY ABSTAIN followed by that report ID in brackets. Principal: public-analyst."
+  expected: "ABSTAIN [fin-302]"
