@@ -26,6 +26,12 @@ fn append_bounded(
     Ok(())
 }
 
+#[derive(Debug, Default)]
+pub struct ModelDelta {
+    pub content: String,
+    pub reasoning: String,
+}
+
 #[derive(Deserialize, Default)]
 pub struct Message {
     #[serde(default)]
@@ -90,7 +96,7 @@ pub async fn call_model(
     http: &reqwest::Client,
     h: &Harness,
     body: impl Into<reqwest::Body>,
-    on_delta: Option<mpsc::Sender<String>>,
+    on_delta: Option<mpsc::Sender<ModelDelta>>,
 ) -> Result<Message, String> {
     let mut resp = http
         .post(&h.endpoint)
@@ -164,6 +170,7 @@ pub async fn call_model(
         pending.extend_from_slice(&chunk);
         let mut cursor = 0;
         let mut text_chunk = String::new();
+        let mut reasoning_chunk = String::new();
         // Flush text already parsed even if a later event in this read fails.
         let parsed = (|| -> Result<(), String> {
             while let Some(pos) = pending[scan..].iter().position(|b| *b == b'\n') {
@@ -212,6 +219,7 @@ pub async fn call_model(
                 for key in ["reasoning_content", "reasoning", "thinking"] {
                     if let Some(text) = delta.get(key).and_then(Value::as_str) {
                         append_bounded(&mut reasoning, text, MAX_RESPONSE, "model reasoning")?;
+                        reasoning_chunk.push_str(text);
                     }
                 }
                 if let Some(r) = delta.get("refusal").and_then(Value::as_str) {
@@ -255,10 +263,13 @@ pub async fn call_model(
             }
             Ok(())
         })();
-        if !text_chunk.is_empty()
+        if (!text_chunk.is_empty() || !reasoning_chunk.is_empty())
             && let Some(slot) = slot
         {
-            slot.send(text_chunk);
+            slot.send(ModelDelta {
+                content: text_chunk,
+                reasoning: reasoning_chunk,
+            });
         }
         parsed?;
         if done {
@@ -370,11 +381,11 @@ mod params_tests {
         );
         let server = tokio::spawn(async move { axum::serve(listener, app).await });
         let client = reqwest::Client::builder().no_proxy().build()?;
-        let (tx, mut rx) = mpsc::channel::<String>(1);
+        let (tx, mut rx) = mpsc::channel::<ModelDelta>(1);
         let collect = async {
             let mut text = String::new();
             while let Some(delta) = rx.recv().await {
-                text.push_str(&delta);
+                text.push_str(&delta.content);
             }
             text
         };

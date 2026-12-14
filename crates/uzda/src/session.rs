@@ -207,6 +207,7 @@ pub enum Transcript<'a> {
     Waiting,
     ToolPending,
     ModelChunk { yaml: &'a str, text: &'a str },
+    ReasoningChunk(&'a str),
     Reset,
     Tools(&'a str),
     Record(&'a Entry, &'a str),
@@ -1020,7 +1021,7 @@ impl Session {
             serde_json::to_vec(&request).map_err(|error| format!("model request: {error}"))?,
         );
         self.output.snapshot(body.clone());
-        let (tx, mut rx) = mpsc::channel::<String>(1);
+        let (tx, mut rx) = mpsc::channel::<model::ModelDelta>(1);
         let network = async {
             let call = model::call_model(&http, h, body, Some(tx));
             tokio::select! {
@@ -1031,7 +1032,17 @@ impl Session {
         let consume = async {
             let mut scalar = trace::ModelScalar::default();
             let mut observed = String::new();
-            while let Some(text) = rx.recv().await {
+            let mut observed_reasoning = String::new();
+            while let Some(delta) = rx.recv().await {
+                if !delta.reasoning.is_empty() {
+                    observed_reasoning.push_str(&delta.reasoning);
+                    self.record(Entry::Reasoning(delta.reasoning.clone())).await;
+                    self.transcript(Transcript::ReasoningChunk(&delta.reasoning));
+                }
+                let text = delta.content;
+                if text.is_empty() {
+                    continue;
+                }
                 let line = match scalar.append(&mut self.trace, &text).await {
                     Ok(line) => line,
                     Err(error) => {
@@ -1055,12 +1066,15 @@ impl Session {
                 }
             }
             let recorded = !observed.is_empty();
+            let streamed_reasoning = !observed_reasoning.is_empty();
+            // ModelScalar persisted the YAML fragments incrementally; register
+            // the completed in-memory entry without writing it a second time.
             if recorded {
                 self.trace.entries.push(Entry::Model(observed));
             }
-            recorded
+            (recorded, streamed_reasoning)
         };
-        let (out, recorded) = tokio::join!(network, consume);
+        let (out, (recorded, streamed_reasoning)) = tokio::join!(network, consume);
         drop(permit);
         if self.trace.broken {
             return Err("trace write failed".into());
@@ -1070,9 +1084,9 @@ impl Session {
                 if recorded && let Some(Entry::Model(text)) = self.trace.entries.last() {
                     m.content = Some(text.clone());
                 }
-                if !m.reasoning.is_empty() {
-                    // Reasoning is real model generation: keep it in the trace
-                    // but never feed it back into the model context.
+                if !streamed_reasoning && !m.reasoning.is_empty() {
+                    // Some providers only expose reasoning in the completed
+                    // response; streaming providers have already recorded it.
                     self.record(Entry::Reasoning(std::mem::take(&mut m.reasoning)))
                         .await;
                 }

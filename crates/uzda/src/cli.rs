@@ -1021,7 +1021,10 @@ pub mod chat {
                 return self.flush(out);
             }
             match event {
-                Transcript::Begin | Transcript::Waiting | Transcript::ToolPending => {
+                Transcript::Begin
+                | Transcript::Waiting
+                | Transcript::ToolPending
+                | Transcript::ReasoningChunk(_) => {
                     return Ok(());
                 }
                 Transcript::ModelChunk { yaml, .. } => {
@@ -1069,6 +1072,17 @@ pub mod chat {
                     self.reply.begin(self.palette, &mut self.frame)?;
                 }
                 Transcript::Waiting => {}
+                Transcript::ReasoningChunk(text) => {
+                    if self.reply.waiting {
+                        self.reply.finish(false, &mut self.frame)?;
+                        self.palette.label("reasoning: ", "1;35", &mut self.frame)?;
+                    }
+                    if self.palette.0 {
+                        write!(self.frame, "\x1b[3;35m{text}\x1b[0m")?;
+                    } else {
+                        self.frame.extend_from_slice(text.as_bytes());
+                    }
+                }
                 Transcript::ToolPending => {
                     if !self.yaml || self.reply.waiting {
                         self.reply.finish(self.yaml, &mut self.frame)?;
