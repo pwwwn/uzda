@@ -1,4 +1,4 @@
-url: http://localhost:9931/v1
+url: http://127.0.0.1:9931/v1
 models:
   - name: default
     params: {temperature: 0, top_p: 0.85, reasoning: false, max_tokens: 384}

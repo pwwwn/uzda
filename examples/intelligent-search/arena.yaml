@@ -40,14 +40,12 @@ stages:
     metrics: [exact, tokens, wall]
     gates:
       - exact: 0.3
-    by: exact
     tie_break: [tokens, wall]
     keep: 3
   - stage: final
     metrics: [exact, concise, tokens, wall]
     sweeps: [temperature]
     trials: 3
-    by: exact
     tie_break: [concise, wall]
     keep: 1
 

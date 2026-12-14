@@ -1,0 +1,17 @@
+src:
+  - name: traces
+    path: ../traces/search-runs.yaml
+    on_invalid: fail
+
+stages:
+  - name: training-data
+    from: [traces]
+    exec: python3 scripts/traces_to_training.py {traces} {out}
+
+  - name: adapter
+    from: [training-data]
+    exec: python3 scripts/train_adapter.py {training-data} {out}
+    to: ../../../.uzda/exports/intelligent-search-adapter
+
+policy:
+  store: 500MB

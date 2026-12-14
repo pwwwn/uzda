@@ -1,7 +1,6 @@
-url: http://localhost:9931/v1
+url: http://127.0.0.1/v1
 models:
   - name: default
-
     params: {temperature: 0, reasoning: false}
 
 prompts:
