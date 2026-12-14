@@ -1,5 +1,6 @@
 """Offline integration test; pass a directory containing ryskati and zhereb."""
 
+from collections import Counter
 import hashlib
 import json
 import os
@@ -21,6 +22,8 @@ FAKE_UZDA = dedent('''\
     from pathlib import Path
     assert sys.argv[1] == "run" and sys.argv[3:] == ["--json", "--quiet"]
     candidate = Path(sys.argv[2]).parent.name
+    with Path(os.environ["FIXTURE_CALLS"]).open("a", encoding="utf-8") as log:
+        print(candidate, file=log)
     prompt = sys.stdin.read()
     if candidate == "strict.temperature-0_2.prompt-2":
         print(json.dumps({"ok": False, "reason": "provider_error"}))
@@ -52,17 +55,30 @@ def verify(bin_dir, root):
         **os.environ,
         "UZDA_STATE_DIR": str(state),
         "UZDA_BIN": str(fake),
+        "FIXTURE_CALLS": str(root / "calls.txt"),
         "PROVIDER_URL": "http://unused.invalid/v1",
         "PROVIDER_MODEL": "default",
     }
     lab = EXAMPLE.parent
-    summary = root / "run.txt"
+    summary = root / "run.yaml"
     with summary.open("w", encoding="utf-8") as stdout:
         subprocess.run([bin_dir / "ryskati", "run", lab / "arena.yaml"],
                        env=env, stdout=stdout, check=True)
     (run,) = (state / "ryskati/runs").iterdir()
     output_text = summary.read_text(encoding="utf-8")
-    assert "# stage: screen" in output_text and "# stage: final" in output_text
+    summary_data = load_yaml(summary)
+    legend = [line.split() for line in summary_data["candidates"].splitlines()]
+    assert legend[0] == ["№", "harness", "prompt", "temperature"]
+    assert {row[-1] for row in legend[1:]} == {"0.0", "0.2"}
+    assert len(legend) == 13
+    screen, final = summary_data["stages"]
+    assert [screen["stage"], final["stage"]] == ["screen", "final"]
+    screen_rows = [line.split() for line in screen["table"].splitlines()[1:]]
+    final_rows = [line.split() for line in final["table"].splitlines()[1:]]
+    assert [row[0] for row in screen_rows] == [str(n) for n in range(1, 13)]
+    assert {row[0] for row in final_rows} == {row[0] for row in screen_rows if row[-1] == "advanced"}
+    assert len(final_rows) == 3
+    assert "# runs: 45/45" in output_text
     assert "\x1b[" not in output_text
     best = load_yaml(run / "best.yaml")
     candidates = best["candidates"]
@@ -71,6 +87,15 @@ def verify(bin_dir, root):
         "strict.temperature-0_2.prompt-1", "strict.temperature-0_2.prompt-2",
     }
     assert best["winner"] in {candidate["name"] for candidate in candidates if candidate["eligible"]}
+    first_round = {path.name for path in (run / "results").iterdir()}
+    final_round = {path.name for path in (run / "rounds/final/results").iterdir()}
+    calls = (root / "calls.txt").read_text().splitlines()
+    assert Counter(calls[:36]) == {candidate: 3 for candidate in first_round}
+    assert Counter(calls[36:]) == {candidate: 3 for candidate in final_round}
+    assert len(final_round) == 3 and final_round < first_round
+    assert best["winner"] in final_round
+    assert all(candidate["stage"] == ("final" if candidate["name"] in final_round else "screen")
+               for candidate in candidates)
     assert len(list(run.glob("results/*/search/*/metric.yaml"))) == 36
     rows = collect_rows(run)
     assert len(rows) == 30

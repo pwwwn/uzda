@@ -37,7 +37,7 @@ sweeps:
 
 stages:
   - stage: screen
-    _checks:
+    gates:
       - {name: quality, metric: exact, min: 0.3}
     by: exact
     tie_break: [tokens, wall]

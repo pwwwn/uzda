@@ -9,17 +9,23 @@ const GREEN: &str = "\x1b[32m";
 const RED: &str = "\x1b[31m";
 const YELLOW: &str = "\x1b[33m";
 const MAGENTA: &str = "\x1b[35m";
-const DIM: &str = "\x1b[2m";
+
 const ERASE_LINE: &str = "\r\x1b[2K";
+
+pub enum RoundOutcome<'a> {
+    Ranked {
+        selected: &'a [String],
+        last_round: bool,
+    },
+    Skipped,
+    Incomplete,
+}
 
 /// Incremental tournament tables. Redirected output contains no terminal codes.
 pub struct Output {
     stdout: io::Stdout,
     tty: bool,
     color: bool,
-    has_candidate: bool,
-    stage_only: bool,
-    stages_started: bool,
 }
 
 impl Output {
@@ -30,9 +36,6 @@ impl Output {
             stdout,
             tty,
             color: tty && std::env::var_os("NO_COLOR").is_none(),
-            has_candidate: false,
-            stage_only: false,
-            stages_started: false,
         }
     }
 
@@ -50,8 +53,8 @@ impl Output {
         write_stdout(&self.stdout, &output)
     }
 
-    pub fn stage_only(&mut self) {
-        self.stage_only = true;
+    pub fn stages(&mut self) -> io::Result<()> {
+        write_stdout(&self.stdout, "stages:\n")
     }
 
     pub fn candidates_table(
@@ -75,56 +78,15 @@ impl Output {
                 (cells, &[YELLOW, MAGENTA, CYAN][..])
             })
             .collect();
-        self.table("candidates", header, rows)
-    }
-
-    pub fn candidate(&mut self, name: &str) -> io::Result<()> {
-        if self.stage_only {
-            return Ok(());
-        }
-        let output = format!(
-            "{}- {}: {}\n  {}:\n",
-            if self.has_candidate { "\n" } else { "" },
-            self.paint("name", CYAN),
-            scalar(name),
-            self.paint("datasets", CYAN),
-        );
-        write_stdout(&self.stdout, &output)?;
-        self.has_candidate = true;
-        Ok(())
-    }
-
-    pub fn dataset(&mut self, name: &str, metrics: &[(String, Option<f64>)]) -> io::Result<()> {
-        if self.stage_only {
-            return Ok(());
-        }
-        let mut output = format!(
-            "    - {}: {}\n      {}:",
-            self.paint("name", CYAN),
-            scalar(name),
-            self.paint("metrics", CYAN),
-        );
-        let mut measured = metrics
-            .iter()
-            .filter_map(|(key, value)| value.map(|value| (key, value)))
-            .peekable();
-        if measured.peek().is_none() {
-            output.push_str(" {}\n");
-        } else {
-            output.push('\n');
-            for (key, value) in measured {
-                let key = self.paint(&scalar(key), CYAN);
-                let value = self.paint(&format_number(value), YELLOW);
-                writeln!(output, "        {key}: {value}").unwrap();
-            }
-        }
+        let mut output = format!("{}: |\n", self.paint("candidates", "\x1b[1;35m"));
+        self.table(&mut output, "  ", header, rows);
         write_stdout(&self.stdout, &output)
     }
 
     pub fn stage_table(
         &mut self,
         stage: &str,
-        selected: &[String],
+        outcome: RoundOutcome<'_>,
         ranked: &[(&str, &BTreeMap<String, Option<f64>>)],
         candidates: &[(&str, usize)],
         metrics: &[String],
@@ -150,25 +112,44 @@ impl Output {
                         .flatten()
                         .map_or_else(|| "—".to_owned(), format_number)
                 }));
-                let advances = selected.iter().any(|candidate| candidate == name);
-                cells.push(if advances { "advanced" } else { "eliminated" }.into());
-                let colors = if advances {
-                    &[YELLOW, GREEN][..]
-                } else {
-                    &[YELLOW, RED][..]
+                let (result, color) = match outcome {
+                    RoundOutcome::Ranked {
+                        selected,
+                        last_round,
+                    } => {
+                        if selected.iter().any(|candidate| candidate == name) {
+                            (if last_round { "selected" } else { "advanced" }, GREEN)
+                        } else {
+                            ("eliminated", RED)
+                        }
+                    }
+                    RoundOutcome::Skipped => ("skipped", CYAN),
+                    RoundOutcome::Incomplete => ("incomplete", CYAN),
+                };
+                cells.push(result.into());
+                let colors = match color {
+                    GREEN => &[YELLOW, GREEN][..],
+                    RED => &[YELLOW, RED][..],
+                    _ => &[YELLOW, CYAN][..],
                 };
                 (cells, colors)
             })
             .collect();
-        self.table(&format!("stage: {stage}"), header, rows)
+        let mut output = format!(
+            "  - stage: {}\n    table: |\n",
+            self.paint(&scalar(stage), "\x1b[1;35m"),
+        );
+        self.table(&mut output, "      ", header, rows);
+        write_stdout(&self.stdout, &output)
     }
 
     fn table(
         &self,
-        title: &str,
+        output: &mut String,
+        indent: &str,
         header: Vec<String>,
         rows: Vec<(Vec<String>, &[&str])>,
-    ) -> io::Result<()> {
+    ) {
         let header: Vec<_> = header.iter().map(|cell| visible(cell)).collect();
         let rows: Vec<_> = rows
             .into_iter()
@@ -185,10 +166,8 @@ impl Output {
                 *width = (*width).max(cell.chars().count());
             }
         }
-        let prefix = self.paint("#", DIM);
-        let mut output = format!("{prefix} {}\n", self.paint(&visible(title), "\x1b[1;35m"));
         for (cells, colors) in std::iter::once((header, &["\x1b[1;36m"][..])).chain(rows) {
-            write!(output, "{prefix} ").unwrap();
+            output.push_str(indent);
             for (index, (cell, width)) in cells.iter().zip(&widths).enumerate() {
                 if index > 0 {
                     output.push_str("  ");
@@ -205,41 +184,6 @@ impl Output {
             }
             output.push('\n');
         }
-        writeln!(output, "{prefix}").unwrap();
-        write_stdout(&self.stdout, &output)
-    }
-
-    pub fn selection(&mut self, checks: &[(String, bool)], outcome: &str) -> io::Result<()> {
-        if self.stage_only {
-            return Ok(());
-        }
-        let mut output = format!(
-            "  {}:\n    {}:",
-            self.paint("select", CYAN),
-            self.paint("checks", CYAN),
-        );
-        if checks.is_empty() {
-            output.push_str(" {}\n");
-        } else {
-            output.push('\n');
-            for (key, passed) in checks {
-                let key = self.paint(&scalar(key), CYAN);
-                let value = if *passed {
-                    self.paint("true", GREEN)
-                } else {
-                    self.paint("false", RED)
-                };
-                writeln!(output, "      {key}: {value}").unwrap();
-            }
-        }
-        let value = scalar(outcome);
-        let value = match outcome {
-            "eligible" => self.paint(&value, GREEN),
-            "rejected" => self.paint(&value, RED),
-            _ => value,
-        };
-        writeln!(output, "    {}: {value}", self.paint("outcome", CYAN)).unwrap();
-        write_stdout(&self.stdout, &output)
     }
 
     pub async fn working<F: Future>(
@@ -413,7 +357,24 @@ fn format_number(value: f64) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{Output, format_number, scalar, visible};
+    use super::{Output, YELLOW, format_number, scalar, visible};
+
+    #[test]
+    fn renders_aligned_block_rows_without_comments_or_color() {
+        let mut output = Output::stdout();
+        output.color = false;
+        let mut text = String::new();
+        output.table(
+            &mut text,
+            "  ",
+            vec!["№".into(), "temperature".into()],
+            vec![
+                (vec!["1".into(), "0.0".into()], &[YELLOW]),
+                (vec!["12".into(), "0.2".into()], &[YELLOW]),
+            ],
+        );
+        assert_eq!(text, "  №   temperature\n  1   0.0\n  12  0.2\n");
+    }
 
     #[test]
     fn leaves_ordinary_names_plain() {

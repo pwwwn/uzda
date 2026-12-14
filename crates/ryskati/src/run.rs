@@ -12,15 +12,7 @@
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::Instant;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
-
-static INTERRUPTS: AtomicUsize = AtomicUsize::new(0);
-
-pub fn reset_interrupts() {
-    INTERRUPTS.store(0, Ordering::Relaxed);
-}
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio::io::AsyncWriteExt;
 use tokio::process::Command;
 
@@ -76,13 +68,14 @@ fn trace_dir() -> Result<PathBuf> {
 }
 
 /// Run one manifest in an isolated child process and return its JSON summary
-/// together with the complete YAML trace.  A timeout or SIGINT/SIGTERM drops
+/// together with the complete YAML trace. A timeout or SIGINT drops
 /// the wait future; `kill_on_drop(true)` then terminates the child.
 pub async fn execute(
     uzda: &Path,
     target: &Path,
     input: &str,
     timeout: Duration,
+    last_interrupt: &mut Option<Instant>,
 ) -> Result<(Run, String)> {
     struct TraceDir(PathBuf);
     impl Drop for TraceDir {
@@ -146,10 +139,12 @@ pub async fn execute(
         }
         _ = tokio::signal::ctrl_c() => {
             let wall = started.elapsed().as_secs_f64();
-            let reason = if INTERRUPTS.fetch_add(1, Ordering::Relaxed) == 0 {
-                "interrupted"
-            } else {
+            let reason = if last_interrupt.replace(Instant::now()).is_some_and(|previous| {
+                previous.elapsed() <= Duration::from_secs(1)
+            }) {
                 "abort"
+            } else {
+                "interrupted"
             };
             let run = Run { status: RunStatus::Timeout, answer: None, steps: None, tokens: None, wall, reason: Some(reason.into()) };
             return Ok((run, String::new()));

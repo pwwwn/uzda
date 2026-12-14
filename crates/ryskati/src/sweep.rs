@@ -73,7 +73,7 @@ pub(super) fn expand(name: &str, harness: Value, sweeps: &[Sweep]) -> Result<Vec
 
         let mut remainder = ordinal;
         // Decode the Cartesian product with the last field varying fastest.
-        for (((sweep, fields), pointers), labels) in groups.iter().rev() {
+        for (((sweep, fields), pointers), id_labels) in groups.iter().rev() {
             let start = remainder;
             let mut selected = serde_json::Map::new();
             let mut single = None;
@@ -91,15 +91,24 @@ pub(super) fn expand(name: &str, harness: Value, sweeps: &[Sweep]) -> Result<Vec
                     selected.insert(field.path.to_owned(), value.clone());
                 }
             }
-            let (label, value) = match single {
-                Some((index, value)) => (labels[index].clone(), value),
+            let (segment, display_label, value) = match single {
+                Some((index, value)) => (
+                    format!(".{}-{}", sweep.name, id_labels[index]),
+                    display_label(index, &value),
+                    value,
+                ),
                 None => {
                     let size: usize = fields.iter().map(|field| field.choices.len()).product();
-                    ((start % size + 1).to_string(), Value::Object(selected))
+                    let ordinal = start % size + 1;
+                    (
+                        format!(".{}-{ordinal}", sweep.name),
+                        ordinal.to_string(),
+                        Value::Object(selected),
+                    )
                 }
             };
-            segments.push(format!(".{}-{label}", sweep.name));
-            sweep_labels.insert(sweep.name.clone(), label);
+            segments.push(segment);
+            sweep_labels.insert(sweep.name.clone(), display_label);
             values.insert(sweep.name.clone(), value);
         }
         let mut id = name.to_owned();
@@ -245,32 +254,12 @@ fn resolve(root: &Value, parts: &[Part<'_>]) -> Result<String> {
     Ok(pointer)
 }
 
-#[cfg(test)]
-fn display_labels(choices: &[Value]) -> Vec<String> {
-    let labels: Vec<_> = choices
-        .iter()
-        .enumerate()
-        .map(|(index, value)| match value {
-            Value::Number(_) | Value::Bool(_) | Value::Null => value.to_string(),
-            // A one-based index points to the manifest choice without printing its body.
-            _ => (index + 1).to_string(),
-        })
-        .collect();
-    let mut counts = BTreeMap::new();
-    for label in &labels {
-        *counts.entry(label.as_str()).or_insert(0) += 1;
+fn display_label(index: usize, value: &Value) -> String {
+    match value {
+        Value::Number(_) | Value::Bool(_) | Value::Null => value.to_string(),
+        // A one-based index points to the manifest choice without printing its body.
+        _ => (index + 1).to_string(),
     }
-    labels
-        .iter()
-        .enumerate()
-        .map(|(index, label)| {
-            if counts[label.as_str()] > 1 {
-                format!("{label}@{}", index + 1)
-            } else {
-                label.clone()
-            }
-        })
-        .collect()
 }
 
 fn choice_labels(choices: &[Value]) -> Vec<String> {
@@ -381,11 +370,11 @@ mod tests {
         assert_eq!(candidates[0].display_name, "base-1");
         assert_eq!(candidates[2].display_name, "base-3");
         assert_eq!(candidates[2].harness["text"], "../../unsafe");
+        assert_eq!(candidates[0].sweep_labels["temperature"], "0.0");
+        assert_eq!(candidates[2].sweep_labels["temperature"], "0.2");
+        assert_eq!(candidates[2].sweep_labels["workflow"], "1");
+        assert_eq!(candidates[3].sweep_labels["workflow"], "2");
 
-        assert_eq!(
-            display_labels(&[json!("long prompt"), json!(1), json!(1), json!(false)]),
-            ["1@1", "1@2", "1@3", "false"]
-        );
         let collisions = [sweep(
             "workflow",
             &[(
@@ -393,6 +382,14 @@ mod tests {
                 vec![json!("x"), json!(1), json!(1), json!({"/":[1]})],
             )],
         )];
+        let expanded = expand("base", base.clone(), &collisions).unwrap();
+        assert_eq!(
+            expanded
+                .iter()
+                .map(|c| c.sweep_labels["workflow"].as_str())
+                .collect::<Vec<_>>(),
+            ["1", "1", "1", "4"]
+        );
         let ids = |base: Value| {
             expand("base", base, &collisions)
                 .unwrap()

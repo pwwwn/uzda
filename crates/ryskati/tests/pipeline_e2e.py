@@ -11,11 +11,14 @@ Pass --bin-dir for a different Cargo target directory/profile.
 import argparse
 import json
 import os
+import pty
 import re
+import select
 import shutil
 import signal
 import subprocess
 import tempfile
+import time
 import unittest
 from collections import Counter
 from contextlib import contextmanager
@@ -211,17 +214,15 @@ class PipelineTest(unittest.TestCase):
     def check_run_tables(self, stdout, stderr, run, outcomes, winner):
         self.assertIn(f"# winner: {winner}\n", stdout)
         self.assertIn(f"# report: {run / 'report.md'}\n", stdout)
-        legend, *tables = stdout.split("# stage: select\n")
-        self.assertEqual(len(tables), len(outcomes), stdout)
-        self.assertRegex(legend, r"(?m)^# № +harness +temperature$")
+        legend, table = stdout.split("stages:\n  - stage: select\n    table: |\n")
+        self.assertIn("candidates: |\n", legend)
+        self.assertRegex(legend, r"(?m)^  № +harness +temperature$")
         for number, temperature in enumerate(TEMPERATURES, 1):
-            label = str(temperature).replace(".", "_")
-            self.assertRegex(legend, rf"(?m)^# {number} +base +{label}$")
-        for count, table in enumerate(tables, 1):
-            self.assertRegex(table, r"(?m)^# № +exact +sec +result$")
-            self.assertEqual(len(re.findall(r"(?m)^# \d+ +", table)), count)
+            self.assertRegex(legend, rf"(?m)^  {number} +base +{re.escape(str(temperature))}$")
+        self.assertRegex(table, r"(?m)^      № +exact +sec +result$")
+        self.assertEqual(len(re.findall(r"(?m)^      \d+ +", table)), len(outcomes))
         for number, (score, outcome) in enumerate(outcomes, 1):
-            self.assertRegex(tables[-1], rf"(?m)^# {number} +{re.escape(score)} +\d+\.\d{{2}} +{outcome}$")
+            self.assertRegex(table, rf"(?m)^      {number} +{re.escape(score)} +\d+\.\d{{2}} +{outcome}$")
         for output in (stdout, stderr):
             self.assertNotIn("\x1b[", output)
             self.assertNotIn(r"\t", output)
@@ -231,6 +232,54 @@ class PipelineTest(unittest.TestCase):
         runs = list((self.state / "ryskati" / "runs").glob("*"))
         self.assertEqual(len(runs), 1, stderr)
         return runs[0]
+
+    def test_tournament_interrupts_and_terminal_progress(self):
+        child = self.root / "slow-uzda"
+        write(child, "#!/bin/sh\nexec sleep 30\n")
+        child.chmod(0o700)
+        self.env.update(UZDA_BIN=str(child), PROVIDER_URL="http://127.0.0.1:1/v1")
+        arena = self.root / "arena.yaml"
+        text = read(arena)
+        start = text.index("select:\n")
+        end = text.index("budget:", start)
+        write(arena, text[:start] + "stages:\n  - {stage: screen, by: exact, keep: 1}\n"
+              "  - {stage: final, by: exact, keep: 1}\n" + text[end:]
+              .replace("runs: 12", "runs: 24"))
+
+        master, slave = pty.openpty()
+        self.addCleanup(os.close, master)
+        self.addCleanup(os.close, slave)
+        with subprocess.Popen([self.binaries["ryskati"], "run", arena], cwd=self.root,
+                              env=self.env, stdout=slave, stderr=subprocess.PIPE,
+                              stdin=subprocess.DEVNULL, start_new_session=True) as proc:
+            output = bytearray()
+
+            def await_progress(label):
+                deadline = time.monotonic() + 5
+                while label not in output and (remaining := deadline - time.monotonic()) > 0:
+                    if select.select([master], [], [], remaining)[0]:
+                        output.extend(os.read(master, 8192))
+                self.assertIn(label, output)
+
+            try:
+                await_progress(b"screen /")
+                proc.send_signal(signal.SIGINT)
+                await_progress(b"final /")
+                proc.send_signal(signal.SIGINT)
+                _, stderr = proc.communicate(timeout=5)
+            finally:
+                if proc.poll() is None:
+                    os.killpg(proc.pid, signal.SIGKILL)
+
+        self.assertIn(b"interrupted", stderr)
+        self.assertGreater(proc.returncode, 0)
+        self.assertIn(b"screen: skipped; next round gets the same 3 candidates", output)
+        plain = re.sub(rb"\x1b\[[0-9;]*[Km]", b"", output)
+        self.assertEqual(plain.count(b"- stage: screen"), 1)
+        self.assertNotIn(b"- stage: final", plain)
+        self.assertIn(b"\x1b[1;36m", output)  # Table headings.
+        self.assertIn(b"\x1b[35m", output)    # Harness names.
+        self.assertIn(b"\x1b[2;34m", output)  # Progress bar.
 
     def test_wall_budget_covers_blocked_stdin(self):
         child = self.root / "blocked-uzda"
@@ -308,7 +357,7 @@ class PipelineTest(unittest.TestCase):
 
         winner = candidate_id(0.2)
         self.check_run_tables(stdout, stderr, run, [
-            ("—", "eliminated"), ("1.00", "advanced"), ("0.75", "eliminated"),
+            ("—", "eliminated"), ("1.00", "selected"), ("0.75", "eliminated"),
         ], "2")
         self.assertRegex(read(run / "best.yaml"), rf"(?m)^winner: {re.escape(winner)}$")
         self.assertIn(f"## Winner\n\n`{winner}`", read(run / "report.md"))

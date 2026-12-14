@@ -72,7 +72,7 @@ struct Stage {
     name: Option<String>,
     #[serde(default)]
     stage: Option<String>,
-    #[serde(default, rename = "_checks")]
+    #[serde(default, rename = "gates", alias = "_checks")]
     checks: Vec<Check>,
     by: String,
     #[serde(default)]
@@ -247,11 +247,14 @@ fn validate_arena(a: &Arena, root: &Path, tasks: usize) -> Result<()> {
     if a.stages.is_empty() && a.select.is_none() {
         bail!("stages must not be empty");
     }
+    let mut stage_names = BTreeSet::new();
     for (index, stage) in a.stages.iter().enumerate() {
         let stage_name = stage.name.as_deref().or(stage.stage.as_deref());
-        if stage_name.is_none_or(|name| !valid_name(name)) || stage.keep == 0 {
+        if stage_name.is_none_or(|name| !valid_name(name) || !stage_names.insert(name))
+            || stage.keep == 0
+        {
             bail!(
-                "stage {} requires a valid name and positive keep",
+                "stage {} requires a unique valid name and positive keep",
                 index + 1
             );
         }
@@ -269,6 +272,12 @@ fn validate_arena(a: &Arena, root: &Path, tasks: usize) -> Result<()> {
                 || !names.insert(&check.name)
                 || !metric_names.contains(&check.metric)
                 || (check.min.is_none() && check.max.is_none())
+                || check
+                    .min
+                    .into_iter()
+                    .chain(check.max)
+                    .any(|n| !n.is_finite())
+                || matches!((check.min, check.max), (Some(min), Some(max)) if min > max)
             {
                 bail!("invalid check in stage {}", index + 1);
             }
@@ -281,11 +290,21 @@ fn validate_arena(a: &Arena, root: &Path, tasks: usize) -> Result<()> {
             a.budget.candidates
         )
     }
-    if count.checked_mul(tasks).is_none_or(|n| n > a.budget.runs) {
-        bail!("run count exceeds budget.runs")
+    if max_runs(a, count, tasks).is_none_or(|n| n > a.budget.runs) {
+        bail!("maximum tournament run count exceeds budget.runs");
     }
     Ok(())
 }
+
+fn max_runs(a: &Arena, mut pool: usize, tasks: usize) -> Option<usize> {
+    let mut total = 0usize;
+    for stage in effective_stages(a) {
+        total = total.checked_add(pool.checked_mul(tasks)?)?;
+        pool = pool.min(stage.keep);
+    }
+    Some(total)
+}
+
 fn effective_stages(a: &Arena) -> Vec<Stage> {
     if !a.stages.is_empty() {
         return a.stages.clone();
@@ -318,23 +337,7 @@ fn stage_label(stage: &Stage, index: usize) -> &str {
 }
 
 fn stage_candidates(a: &Arena, stage: &Stage, ranked: &[Rank<'_>]) -> Vec<String> {
-    let mut rows: Vec<_> = ranked
-        .iter()
-        .filter(|row| {
-            row.eligible
-                && row.metrics[&stage.by].is_some()
-                && stage.checks.iter().all(|check| {
-                    row.metrics
-                        .get(&check.metric)
-                        .copied()
-                        .flatten()
-                        .is_some_and(|value| {
-                            check.min.is_none_or(|min| value >= min)
-                                && check.max.is_none_or(|max| value <= max)
-                        })
-                })
-        })
-        .collect();
+    let mut rows: Vec<_> = ranked.iter().filter(|row| row.eligible).collect();
     let order: Vec<_> = std::iter::once(&stage.by)
         .chain(&stage.tie_break)
         .map(|name| {
@@ -363,43 +366,6 @@ fn stage_candidates(a: &Arena, stage: &Stage, ranked: &[Rank<'_>]) -> Vec<String
         .take(stage.keep)
         .map(|row| row.name.to_owned())
         .collect()
-}
-
-fn apply_tournament(
-    a: &Arena,
-    ranked: &mut [Rank<'_>],
-    candidates: &[Candidate],
-    output: &mut output::Output,
-) -> Result<Vec<String>> {
-    let stages = effective_stages(a);
-    let mut survivors: Vec<String> = ranked.iter().map(|row| row.name.to_owned()).collect();
-    let metric_names: Vec<_> = a.metrics.iter().map(|metric| metric.name.clone()).collect();
-    let candidate_rows: Vec<_> = candidates
-        .iter()
-        .enumerate()
-        .map(|(index, candidate)| (candidate.id.as_str(), index + 1))
-        .collect();
-    for (index, stage) in stages.iter().enumerate() {
-        let pool: Vec<_> = ranked
-            .iter()
-            .filter(|row| survivors.iter().any(|name| name == row.name))
-            .cloned()
-            .collect();
-        let selected = stage_candidates(a, stage, &pool);
-        let ranked_rows: Vec<_> = pool.iter().map(|row| (row.name, &row.metrics)).collect();
-        output.stage_table(
-            stage_label(stage, index),
-            &selected,
-            &ranked_rows,
-            &candidate_rows,
-            &metric_names,
-        )?;
-        survivors = selected;
-        if survivors.is_empty() {
-            break;
-        }
-    }
-    Ok(survivors)
 }
 
 fn hash_bytes(bytes: &[u8]) -> String {
@@ -515,7 +481,10 @@ fn plan(path: &Path) -> Result<()> {
     for c in &cs {
         println!("  {}", c.id)
     }
-    println!("runs: {}", cs.len() * task_count(&datasets));
+    println!(
+        "runs: up to {}",
+        max_runs(&a, cs.len(), task_count(&datasets)).expect("validated run count")
+    );
     println!(
         "budget: candidates={}, runs={}, wall={}s",
         a.budget.candidates, a.budget.runs, a.budget.wall
@@ -531,7 +500,7 @@ fn run(path: &Path) -> Result<()> {
 }
 
 async fn run_arena(path: &Path) -> Result<()> {
-    ryskati::run::reset_interrupts();
+    let mut last_interrupt = None;
     let (a, root, datasets) = load_arena(path)?;
     let mut candidates = candidates(&a, &root)?;
     for candidate in &mut candidates {
@@ -548,9 +517,8 @@ async fn run_arena(path: &Path) -> Result<()> {
     }
     let wall = Duration::try_from_secs_f64(a.budget.wall)?;
     let uzda = uzda_binary();
-    let total = candidates.len() * task_count(&datasets);
+    let tasks_per_candidate = task_count(&datasets);
     let mut output = output::Output::stdout();
-    output.stage_only();
     output.comment(&format!(
         "ryskati: {rid}\nbudget: {} candidates, {} runs, {}s wall",
         a.budget.candidates, a.budget.runs, a.budget.wall
@@ -572,11 +540,7 @@ async fn run_arena(path: &Path) -> Result<()> {
         .collect();
     output.candidates_table(&legend)?;
     let start = std::time::Instant::now();
-    let mut ranked = Vec::new();
-    let mut done = 0;
-    let mut skipped = 0;
-    let mut selected = Vec::new();
-    for (candidate_index, candidate) in candidates.iter().enumerate() {
+    for candidate in &candidates {
         let cdir = candidate_root.join(&candidate.id);
         std::fs::create_dir_all(&cdir)?;
         let harness_path = cdir.join("harness.yaml");
@@ -585,26 +549,60 @@ async fn run_arena(path: &Path) -> Result<()> {
         let parent = candidate.id.split('.').next().unwrap_or(&candidate.id);
         let origin = serde_json::json!({"id":candidate.id,"parent":parent,"sweeps":candidate.values,"harness_hash":format!("sha256:{}",hash_bytes(hs.as_bytes())),"created":rid});
         std::fs::write(cdir.join("origin.yaml"), dump(&origin)?)?;
-        let child_timeout = candidate
-            .harness
-            .pointer("/budget/time")
-            .and_then(Value::as_u64)
-            .map(|seconds| Duration::from_secs(seconds.saturating_add(5)))
-            .unwrap_or(Duration::from_secs(60));
+    }
 
-        let mut aggregate = vec![Aggregate::default(); a.metrics.len()];
-        let mut complete = true;
-        let mut interrupted = false;
-        let mut attempted = 0;
-        for dataset in &datasets {
-            let label = format!("#{} / {}", candidate_index + 1, dataset.name);
-            let progress = std::cell::Cell::new(0);
-            let ran = output.working(&label, &progress, dataset.tasks.len(), async {
+    let stages = effective_stages(&a);
+    let metric_names: Vec<_> = a.metrics.iter().map(|metric| metric.name.clone()).collect();
+    let candidate_rows: Vec<_> = candidates
+        .iter()
+        .enumerate()
+        .map(|(index, candidate)| (candidate.id.as_str(), index + 1))
+        .collect();
+    let mut pool: Vec<_> = (0..candidates.len()).collect();
+    let mut ranked = BTreeMap::new();
+    let mut selected = Vec::new();
+    let mut total = 0;
+    let mut done = 0;
+    let mut finished = true;
+    let mut skipped_final = false;
+    output.stages()?;
+    for (index, stage) in stages.iter().enumerate() {
+        let name = stage_label(stage, index);
+        let last_round = index + 1 == stages.len();
+        let results = if index == 0 {
+            run_root.join("results")
+        } else {
+            run_root.join("rounds").join(name).join("results")
+        };
+        total += pool.len() * tasks_per_candidate;
+        let mut round = Vec::new();
+        let mut skipped = false;
+        for &candidate_index in &pool {
+            let candidate = &candidates[candidate_index];
+            let harness_path = candidate_root.join(&candidate.id).join("harness.yaml");
+            let child_timeout = candidate
+                .harness
+                .pointer("/budget/time")
+                .and_then(Value::as_u64)
+                .map(|seconds| Duration::from_secs(seconds.saturating_add(5)))
+                .unwrap_or(Duration::from_secs(60));
+
+            let mut aggregate = vec![Aggregate::default(); a.metrics.len()];
+            let mut complete = true;
+            let mut interrupted = false;
+            let mut exhausted = false;
+            for dataset in &datasets {
+                let label = format!("{name} / №{} / {}", candidate_index + 1, dataset.name);
+                let progress = std::cell::Cell::new(0);
+                let ran = output.working(&label, &progress, dataset.tasks.len(), async {
                 for task in &dataset.tasks {
                     let remaining = wall.saturating_sub(start.elapsed());
-                    if remaining.is_zero() { break; }
+                    if remaining.is_zero() || done + progress.get() >= a.budget.runs {
+                        exhausted = true;
+                        break;
+                    }
                     let begun = std::time::Instant::now();
-                    let result = ryskati::run::execute(&uzda, &harness_path, &task.input, child_timeout.min(remaining)).await;
+                    let result = ryskati::run::execute(&uzda, &harness_path, &task.input, child_timeout.min(remaining), &mut last_interrupt).await;
                     let (usage, trace, error) = match result {
                         Ok((usage, trace)) => {
                             let error = (usage.status != ryskati::run::RunStatus::Ok)
@@ -622,6 +620,7 @@ async fn run_arena(path: &Path) -> Result<()> {
                         bail!("interrupted");
                     }
                     if error.as_deref() == Some("interrupted") {
+                        progress.set(progress.get() + 1);
                         interrupted = true;
                         break;
                     }
@@ -637,7 +636,7 @@ async fn run_arena(path: &Path) -> Result<()> {
                         };
                         combined.add(value);
                     }
-                    let dir = run_root.join("results").join(&candidate.id).join(&dataset.name).join(&task.name);
+                    let dir = results.join(&candidate.id).join(&dataset.name).join(&task.name);
                     std::fs::create_dir_all(&dir)?;
                     std::fs::write(dir.join("trace.yaml"), trace)?;
                     std::fs::write(dir.join("usage.yaml"), dump(&usage)?)?;
@@ -649,53 +648,95 @@ async fn run_arena(path: &Path) -> Result<()> {
                 }
                 Ok::<_, anyhow::Error>(progress.get())
             }).await??;
-            done += ran;
-            attempted += ran;
-            complete &= ran == dataset.tasks.len();
-            if interrupted || ran != dataset.tasks.len() {
+                done += ran;
+                complete &= ran == dataset.tasks.len();
+                if interrupted || ran != dataset.tasks.len() {
+                    break;
+                }
+            }
+            let metrics: BTreeMap<_, _> = metric_values(&a, &aggregate, tasks_per_candidate)
+                .into_iter()
+                .collect();
+            round.push(Rank {
+                name: &candidate.id,
+                eligible: complete && !interrupted && metrics[&stage.by].is_some(),
+                metrics,
+                checks: BTreeMap::new(),
+                stage: name,
+            });
+            if interrupted {
+                skipped = true;
+                break;
+            }
+            if exhausted || start.elapsed() >= wall {
+                finished = false;
                 break;
             }
         }
-        if interrupted {
-            skipped += task_count(&datasets) - attempted;
-            output.comment(&format!(
-                "interrupted: skipping candidate {}\nresume: continuing with the next candidate",
-                candidate_index + 1
-            ))?;
+        let outcome = if skipped {
+            output.comment(&if last_round {
+                format!("{name}: skipped; no winner selected")
+            } else {
+                format!(
+                    "{name}: skipped; next round gets the same {} candidates",
+                    pool.len()
+                )
+            })?;
+            output::RoundOutcome::Skipped
+        } else if !finished {
+            output.comment(&format!("{name}: arena budget reached; no selection"))?;
+            output::RoundOutcome::Incomplete
+        } else {
+            for row in &mut round {
+                row.checks = stage
+                    .checks
+                    .iter()
+                    .map(|check| {
+                        let passed = row.metrics[&check.metric].is_some_and(|value| {
+                            check.min.is_none_or(|min| value >= min)
+                                && check.max.is_none_or(|max| value <= max)
+                        });
+                        (check.name.clone(), passed)
+                    })
+                    .collect();
+                row.eligible &= row.checks.values().all(|passed| *passed);
+            }
+            selected = stage_candidates(&a, stage, &round);
+            output::RoundOutcome::Ranked {
+                selected: &selected,
+                last_round,
+            }
+        };
+        let rows: Vec<_> = round.iter().map(|row| (row.name, &row.metrics)).collect();
+        output.stage_table(name, outcome, &rows, &candidate_rows, &metric_names)?;
+        if skipped && !last_round {
             continue;
         }
-        let metrics: BTreeMap<_, _> = metric_values(&a, &aggregate, task_count(&datasets))
-            .into_iter()
-            .collect();
-        let checks: Vec<_> = effective_stages(&a)
-            .first()
-            .map_or(&[][..], |stage| stage.checks.as_slice())
-            .iter()
-            .map(|check| {
-                let passed = metrics[&check.metric].is_some_and(|v| {
-                    check.min.is_none_or(|n| v >= n) && check.max.is_none_or(|n| v <= n)
-                });
-                (check.name.clone(), passed)
-            })
-            .collect();
-        let eligible = complete
-            && checks.iter().all(|(_, passed)| *passed)
-            && effective_stages(&a)
-                .first()
-                .is_some_and(|stage| metrics.get(&stage.by).is_some_and(Option::is_some));
-        ranked.push(Rank {
-            name: &candidate.id,
-            metrics,
-            checks: checks.into_iter().collect(),
-            eligible,
-        });
-        // Emit the current tournament snapshot as soon as this candidate is complete.
-        selected = apply_tournament(&a, &mut ranked, &candidates, &mut output)?;
-        if wall.saturating_sub(start.elapsed()).is_zero() {
+        for (&candidate_index, row) in pool.iter().zip(round) {
+            ranked.insert(candidate_index, row);
+        }
+        if skipped || !finished {
+            skipped_final = skipped;
+            selected.clear();
             break;
         }
+        if selected.is_empty() {
+            output.comment(&format!(
+                "{name}: no candidate met the selection requirements"
+            ))?;
+            break;
+        }
+        if !last_round {
+            output.comment(&format!(
+                "{name}: {} of {} candidates advance after gates and ranking",
+                selected.len(),
+                pool.len()
+            ))?;
+        }
+        // Restore global order for presentation and deterministic ties in the next round.
+        pool.retain(|&candidate| selected.iter().any(|id| *id == candidates[candidate].id));
     }
-    let finished = done + skipped == total;
+    let ranked: Vec<_> = ranked.into_values().collect();
     let selected = write_reports(&run_root, &a, &rid, &ranked, finished, &selected)?;
     let selected_numbers: Vec<String> = selected
         .iter()
@@ -718,6 +759,9 @@ async fn run_arena(path: &Path) -> Result<()> {
     ))?;
     if !finished {
         bail!("arena stopped before completing the run budget");
+    }
+    if skipped_final {
+        bail!("final round skipped");
     }
     if selected.is_empty() {
         bail!("no candidate met the selection requirements");
@@ -811,42 +855,7 @@ struct Rank<'a> {
     metrics: BTreeMap<String, Option<f64>>,
     checks: BTreeMap<String, bool>,
     eligible: bool,
-}
-
-fn rank(a: &Arena, ranked: &mut [Rank<'_>]) {
-    let stage = effective_stages(a)
-        .into_iter()
-        .next()
-        .expect("validated stages");
-    let order: Vec<_> = std::iter::once(&stage.by)
-        .chain(&stage.tie_break)
-        .map(|name| {
-            a.metrics
-                .iter()
-                .find(|m| m.name == *name)
-                .expect("validated rank metric")
-        })
-        .collect();
-    ranked.sort_by(|x, y| {
-        y.eligible
-            .cmp(&x.eligible)
-            .then_with(|| {
-                order
-                    .iter()
-                    .map(
-                        |metric| match (x.metrics[&metric.name], y.metrics[&metric.name]) {
-                            (Some(x), Some(y)) if metric.is_check() => y.total_cmp(&x),
-                            (Some(x), Some(y)) => x.total_cmp(&y),
-                            (Some(_), None) => std::cmp::Ordering::Less,
-                            (None, Some(_)) => std::cmp::Ordering::Greater,
-                            (None, None) => std::cmp::Ordering::Equal,
-                        },
-                    )
-                    .find(|cmp| !cmp.is_eq())
-                    .unwrap_or(std::cmp::Ordering::Equal)
-            })
-            .then(x.name.cmp(y.name))
-    });
+    stage: &'a str,
 }
 
 fn write_reports<'a>(
@@ -867,7 +876,7 @@ fn write_reports<'a>(
     let best = serde_json::json!({"run_id":rid,"winner":winner,"selected":selected_refs,"candidates":ranked});
     std::fs::write(root.join("best.yaml"), dump(&best)?)?;
     let mut md = format!(
-        "# Ryskati run\n\n- Run: `{rid}`\n- Effective provider configuration: `candidates/<candidate>/harness.yaml`\n\n## Ranking\n\n| Candidate "
+        "# Ryskati run\n\n- Run: `{rid}`\n- Effective provider configuration: `candidates/<candidate>/harness.yaml`\n\n## Latest round per candidate\n\n| Candidate | Round "
     );
     for metric in &a.metrics {
         write!(md, "| {} ", markdown_cell(&metric.name))?;
@@ -880,10 +889,10 @@ fn write_reports<'a>(
         write!(md, "| {} ", markdown_cell(&check.name))?;
     }
     md.push_str("| Selection |\n|---|");
-    md.push_str(&"---:|".repeat(a.metrics.len() + checks.len() + 1));
+    md.push_str(&"---:|".repeat(a.metrics.len() + checks.len() + 2));
     md.push('\n');
     for row in ranked {
-        write!(md, "| {} ", row.name)?;
+        write!(md, "| {} | {} ", row.name, row.stage)?;
         for metric in &a.metrics {
             write!(
                 md,
@@ -895,7 +904,9 @@ fn write_reports<'a>(
             write!(
                 md,
                 "| {} ",
-                row.checks.get(&check.name).copied().unwrap_or(false)
+                row.checks
+                    .get(&check.name)
+                    .map_or("—", |passed| if *passed { "true" } else { "false" })
             )?;
         }
         let outcome = if selected.iter().any(|candidate| candidate == row.name) {

@@ -23,7 +23,7 @@ target/debug/ryskati validate examples/intelligent-search/arena.yaml
 target/debug/ryskati run examples/intelligent-search/arena.yaml
 ```
 
-The [chat example](examples/chat/harness.yaml) makes a single request. The [Intelligent Search example](examples/intelligent-search/README.md) compares two harnesses across 12 candidates, shows the `screen` and `final` standings, and walks through building a YAML benchmark from the resulting traces.
+The [chat example](examples/chat/harness.yaml) makes a single request. The [Intelligent Search example](examples/intelligent-search/README.md) compares two harnesses across 12 candidates. Each tournament round evaluates its entire pool before applying `gates` and ranking the survivors. The next round evaluates only those survivors. Redirect `ryskati run` to capture the numbered `candidates` legend and the round tables under `stages` as YAML. The example also builds a YAML benchmark from the resulting traces.
 
 ### Terminal pipelines
 
