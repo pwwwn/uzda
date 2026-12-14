@@ -37,15 +37,15 @@ sweeps:
 
 stages:
   - stage: screen
+    metrics: [exact, tokens, wall]
     gates:
-      - {name: quality, metric: exact, min: 0.3}
+      - exact: 0.3
     by: exact
     tie_break: [tokens, wall]
     keep: 3
   - stage: final
-    sweeps:
-      - name: temperature
-        models[default].params.temperature: [0.0, 0.2]
+    metrics: [exact, concise, tokens, wall]
+    sweeps: [temperature]
     trials: 3
     by: exact
     tie_break: [concise, wall]

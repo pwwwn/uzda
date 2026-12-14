@@ -170,11 +170,13 @@ datasets:
 sweeps:
   - name: temperature
     models[default].params.temperature: {list(TEMPERATURES)}
-select:
-  _checks:
-    - {{name: quality, metric: exact, min: 0.3}}
-  by: exact
-  keep: 1
+stages:
+  - stage: final
+    metrics: [exact, wall]
+    gates:
+      - exact: 0.3
+    by: exact
+    keep: 1
 budget: {{runs: {len(TEMPERATURES) * len(ANSWERS)}, wall: 60}}
 """)
 
@@ -238,10 +240,10 @@ class PipelineTest(unittest.TestCase):
         self.env.update(UZDA_BIN=str(child), PROVIDER_URL="http://127.0.0.1:1/v1")
         arena = self.root / "arena.yaml"
         text = read(arena)
-        start = text.index("select:\n")
+        start = text.index("stages:\n")
         end = text.index("budget:", start)
-        write(arena, text[:start] + "stages:\n  - {stage: screen, by: exact, keep: 1}\n"
-              "  - {stage: final, by: exact, keep: 1}\n" + text[end:]
+        write(arena, text[:start] + "stages:\n  - {stage: screen, metrics: [exact, wall], by: exact, keep: 1}\n"
+              "  - {stage: final, metrics: [exact, wall], by: exact, keep: 1}\n" + text[end:]
               .replace("runs: 12", "runs: 24"))
 
         master, slave = pty.openpty()
@@ -273,10 +275,10 @@ class PipelineTest(unittest.TestCase):
         self.assertGreater(proc.returncode, 0)
         self.assertIn(b"screen: skipped; next round gets the same 3 candidates", output)
         plain = re.sub(rb"\x1b\[[0-9;]*[Km]", b"", output)
-        self.assertEqual(plain.count(b"- stage: screen"), 1)
+        self.assertEqual(plain.count(b"- stage: screen"), 0)
         self.assertNotIn(b"- stage: final", plain)
-        self.assertIn(b"\x1b[1;36m", output)  # Table headings.
-        self.assertIn(b"\x1b[1;35m", output)    # Stage headings.
+        self.assertIn(b"\x1b[1;35m", output)  # Spinner.
+        self.assertIn(b"\x1b[3;36m", output)  # Progress label.
         self.assertIn(b"\x1b[2;34m", output)  # Progress bar.
 
     def test_wall_budget_covers_blocked_stdin(self):

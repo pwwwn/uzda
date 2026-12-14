@@ -2,7 +2,7 @@
 
 use anyhow::{Context, Result, bail};
 use ring::digest::{SHA256, digest};
-use serde::Deserialize;
+use serde::{Deserialize, Deserializer};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -72,6 +72,8 @@ struct Stage {
     name: Option<String>,
     #[serde(default)]
     stage: Option<String>,
+    #[serde(default)]
+    metrics: Vec<String>,
     #[serde(default, rename = "gates", alias = "_checks")]
     checks: Vec<Check>,
     by: String,
@@ -79,17 +81,52 @@ struct Stage {
     tie_break: Vec<String>,
     keep: usize,
     #[serde(default)]
-    sweeps: Vec<Sweep>,
+    sweeps: Vec<String>,
     #[serde(default = "one")]
     trials: usize,
 }
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug)]
 struct Check {
     name: String,
     metric: String,
     min: Option<f64>,
     max: Option<f64>,
+}
+
+impl<'de> Deserialize<'de> for Check {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        let map = BTreeMap::<String, Value>::deserialize(deserializer)?;
+        if map.len() == 1 {
+            let (metric, value) = map.into_iter().next().unwrap();
+            let min = value
+                .as_f64()
+                .ok_or_else(|| serde::de::Error::custom("gate threshold must be a number"))?;
+            return Ok(Self {
+                name: metric.clone(),
+                metric,
+                min: Some(min),
+                max: None,
+            });
+        }
+        let name = map
+            .get("name")
+            .and_then(Value::as_str)
+            .ok_or_else(|| serde::de::Error::custom("gate must be {metric: threshold}"))?;
+        let metric = map
+            .get("metric")
+            .and_then(Value::as_str)
+            .ok_or_else(|| serde::de::Error::custom("gate must declare metric"))?;
+        Ok(Self {
+            name: name.to_owned(),
+            metric: metric.to_owned(),
+            min: map.get("min").and_then(Value::as_f64),
+            max: map.get("max").and_then(Value::as_f64),
+        })
+    }
 }
 #[derive(Debug, Deserialize)]
 struct Budget {
@@ -254,6 +291,7 @@ fn validate_arena(a: &Arena, root: &Path, tasks: usize) -> Result<()> {
         bail!("stages must not be empty");
     }
     let mut stage_names = BTreeSet::new();
+    let sweep_names: BTreeSet<_> = a.sweeps.iter().map(|sweep| sweep.name.as_str()).collect();
     for (index, stage) in a.stages.iter().enumerate() {
         let stage_name = stage.name.as_deref().or(stage.stage.as_deref());
         if stage_name.is_none_or(|name| !valid_name(name) || !stage_names.insert(name))
@@ -264,19 +302,41 @@ fn validate_arena(a: &Arena, root: &Path, tasks: usize) -> Result<()> {
                 index + 1
             );
         }
-        if !metric_names.contains(&stage.by)
+        let stage_metrics: Vec<&str> = if stage.metrics.is_empty() {
+            metric_names.iter().map(|metric| metric.as_str()).collect()
+        } else {
+            if stage
+                .metrics
+                .iter()
+                .any(|metric| !metric_names.contains(metric))
+            {
+                bail!("stage {} references an undeclared metric", index + 1);
+            }
+            stage.metrics.iter().map(String::as_str).collect()
+        };
+        if !stage_metrics.contains(&stage.by.as_str())
             || stage
                 .tie_break
                 .iter()
-                .any(|metric| !metric_names.contains(metric))
+                .any(|metric| !stage_metrics.contains(&metric.as_str()))
         {
-            bail!("stage {} requires declared by/tie_break metrics", index + 1);
+            bail!(
+                "stage {} requires by/tie_break metrics declared for the stage",
+                index + 1
+            );
+        }
+        if stage
+            .sweeps
+            .iter()
+            .any(|sweep| !sweep_names.contains(sweep.as_str()))
+        {
+            bail!("stage {} references an undeclared sweep", index + 1);
         }
         let mut names = BTreeSet::new();
         for check in &stage.checks {
             if check.name.trim().is_empty()
                 || !names.insert(&check.name)
-                || !metric_names.contains(&check.metric)
+                || !stage_metrics.contains(&check.metric.as_str())
                 || (check.min.is_none() && check.max.is_none())
                 || check
                     .min
@@ -294,17 +354,33 @@ fn validate_arena(a: &Arena, root: &Path, tasks: usize) -> Result<()> {
         bail!("maximum tournament run count exceeds budget.runs");
     }
     for stage in &a.stages {
-        if stage.trials == 0 || sweep::candidate_count(&stage.sweeps, 1)? == 0 {
+        let sweeps = stage_sweeps(a, stage)?;
+        if stage.trials == 0 || sweep::candidate_count(&sweeps, 1)? == 0 {
             bail!("stage trials and sweeps must be non-empty");
         }
     }
     Ok(())
 }
 
+fn stage_sweeps(a: &Arena, stage: &Stage) -> Result<Vec<Sweep>> {
+    stage
+        .sweeps
+        .iter()
+        .map(|name| {
+            a.sweeps
+                .iter()
+                .find(|sweep| sweep.name == *name)
+                .cloned()
+                .with_context(|| format!("unknown sweep {name:?}"))
+        })
+        .collect()
+}
+
 fn max_runs(a: &Arena, mut pool: usize, tasks: usize) -> Option<usize> {
     let mut total = 0usize;
     for stage in effective_stages(a) {
-        let variants = sweep::candidate_count(&stage.sweeps, 1).ok()?;
+        let sweeps = stage_sweeps(a, &stage).ok()?;
+        let variants = sweep::candidate_count(&sweeps, 1).ok()?;
         total = total.checked_add(
             pool.checked_mul(tasks)?
                 .checked_mul(stage.trials)?
@@ -335,6 +411,7 @@ fn effective_stages(a: &Arena) -> Vec<Stage> {
             .as_ref()
             .map_or_else(Vec::new, |select| select.tie_break.clone()),
         keep: a.select.as_ref().map_or(1, |select| select.keep),
+        metrics: Vec::new(),
         sweeps: Vec::new(),
         trials: 1,
     }]
@@ -556,7 +633,8 @@ async fn run_arena(path: &Path) -> Result<()> {
     for (index, stage) in stages.iter().enumerate() {
         let name = stage_label(stage, index);
         let last_round = index + 1 == stages.len();
-        if !stage.sweeps.is_empty() {
+        let stage_sweeps = stage_sweeps(&a, stage)?;
+        if !stage_sweeps.is_empty() {
             let parents = std::mem::take(&mut pool);
             for parent_index in parents {
                 let (parent_name, parent_display, parent_harness, parent_id) = {
@@ -571,7 +649,7 @@ async fn run_arena(path: &Path) -> Result<()> {
                 let variants = sweep::expand(
                     &format!("{}-{}", parent_display, name),
                     parent_harness,
-                    &stage.sweeps,
+                    &stage_sweeps,
                 )?;
                 for mut variant in variants {
                     variant.display_name = format!("{}-{}", parent_name, variant.display_name);
@@ -600,6 +678,11 @@ async fn run_arena(path: &Path) -> Result<()> {
                 }
             }
         }
+        let stage_metric_names: Vec<String> = if stage.metrics.is_empty() {
+            metric_names.clone()
+        } else {
+            stage.metrics.clone()
+        };
         let candidate_rows: Vec<_> = candidates
             .iter()
             .enumerate()
@@ -730,7 +813,7 @@ async fn run_arena(path: &Path) -> Result<()> {
                 break;
             }
         }
-        let outcome = if skipped {
+        if skipped {
             output.comment(&if last_round {
                 format!("{name}: skipped; no winner selected")
             } else {
@@ -739,11 +822,17 @@ async fn run_arena(path: &Path) -> Result<()> {
                     pool.len()
                 )
             })?;
-            output::RoundOutcome::Skipped
-        } else if !finished {
+            skipped_final = last_round;
+            if !last_round {
+                continue;
+            }
+            break;
+        }
+        if !finished {
             output.comment(&format!("{name}: arena budget reached; no selection"))?;
-            output::RoundOutcome::Incomplete
-        } else {
+            break;
+        }
+        let outcome = {
             for row in &mut round {
                 row.checks = stage
                     .checks
@@ -768,15 +857,11 @@ async fn run_arena(path: &Path) -> Result<()> {
             .iter()
             .map(|row| (row.name.as_str(), &row.metrics))
             .collect();
-        output.stage_table(name, outcome, &rows, &candidate_rows, &metric_names)?;
-        if skipped && !last_round {
-            continue;
-        }
+        output.stage_table(name, outcome, &rows, &candidate_rows, &stage_metric_names)?;
         for (&candidate_index, row) in pool.iter().zip(round) {
             ranked.insert(candidate_index, row);
         }
-        if skipped || !finished {
-            skipped_final = skipped;
+        if !finished {
             selected.clear();
             break;
         }
