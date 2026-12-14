@@ -69,10 +69,11 @@ def collect_rows(run_dir):
         if metric["calc"] in BOOLEAN_CALCS
     }
     rows = []
-    for directory in sorted(results.glob("*/*/*")):
-        if not directory.is_dir():
-            continue
-        usage = load_mapping(directory / "usage.yaml")
+    usage_files = sorted(results.glob("*/*/*/usage.yaml"))
+    usage_files += sorted(results.glob("*/*/*/*/usage.yaml"))
+    for usage_file in usage_files:
+        directory = usage_file.parent
+        usage = load_mapping(usage_file)
         if usage.get("status") in ("failed", "timeout"):
             continue
         if usage.get("status") != "ok":
@@ -83,7 +84,13 @@ def collect_rows(run_dir):
                 or any(value is not True for value in checks.values())
                 or "error" not in metric or metric["error"] is not None):
             continue
-        candidate, dataset, task = directory.relative_to(results).parts
+        parts = directory.relative_to(results).parts
+        if len(parts) == 3:
+            candidate, dataset, task = parts
+        elif len(parts) == 4 and parts[3].startswith("trial-"):
+            candidate, dataset, task, _trial = parts
+        else:
+            raise ValueError(f"{directory}: unexpected result path")
         if any(metric.get(key) != value for key, value in
                (("candidate", candidate), ("dataset", dataset), ("task", task))):
             raise ValueError(f"{directory}: metric candidate, dataset or task does not match its path")

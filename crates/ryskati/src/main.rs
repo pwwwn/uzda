@@ -49,7 +49,7 @@ struct Metric {
     #[serde(default)]
     params: BTreeMap<String, Value>,
 }
-#[derive(Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize)]
 struct Sweep {
     name: String,
     #[serde(flatten)]
@@ -78,6 +78,10 @@ struct Stage {
     #[serde(default)]
     tie_break: Vec<String>,
     keep: usize,
+    #[serde(default)]
+    sweeps: Vec<Sweep>,
+    #[serde(default = "one")]
+    trials: usize,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -89,7 +93,6 @@ struct Check {
 }
 #[derive(Debug, Deserialize)]
 struct Budget {
-    candidates: usize,
     runs: usize,
     wall: f64,
 }
@@ -111,6 +114,10 @@ fn dump(value: &impl serde::Serialize) -> Result<String> {
 struct Dataset {
     name: String,
     tasks: Vec<Task>,
+}
+
+fn one() -> usize {
+    1
 }
 
 fn valid_name(name: &str) -> bool {
@@ -228,8 +235,7 @@ fn validate_arena(a: &Arena, root: &Path, tasks: usize) -> Result<()> {
             );
         }
     }
-    if a.budget.candidates == 0
-        || a.budget.runs == 0
+    if a.budget.runs == 0
         || Duration::try_from_secs_f64(a.budget.wall).map_or(true, |wall| wall.is_zero())
     {
         bail!("budget must be finite and positive")
@@ -284,14 +290,13 @@ fn validate_arena(a: &Arena, root: &Path, tasks: usize) -> Result<()> {
         }
     }
     let count = sweep::candidate_count(&a.sweeps, a.harnesses.len())?;
-    if count > a.budget.candidates {
-        bail!(
-            "candidate count {count} exceeds budget.candidates {}",
-            a.budget.candidates
-        )
-    }
-    if max_runs(a, count, tasks).is_none_or(|n| n > a.budget.runs) {
+    if count == 0 || max_runs(a, count, tasks).is_none_or(|n| n > a.budget.runs) {
         bail!("maximum tournament run count exceeds budget.runs");
+    }
+    for stage in &a.stages {
+        if stage.trials == 0 || sweep::candidate_count(&stage.sweeps, 1)? == 0 {
+            bail!("stage trials and sweeps must be non-empty");
+        }
     }
     Ok(())
 }
@@ -299,8 +304,13 @@ fn validate_arena(a: &Arena, root: &Path, tasks: usize) -> Result<()> {
 fn max_runs(a: &Arena, mut pool: usize, tasks: usize) -> Option<usize> {
     let mut total = 0usize;
     for stage in effective_stages(a) {
-        total = total.checked_add(pool.checked_mul(tasks)?)?;
-        pool = pool.min(stage.keep);
+        let variants = sweep::candidate_count(&stage.sweeps, 1).ok()?;
+        total = total.checked_add(
+            pool.checked_mul(tasks)?
+                .checked_mul(stage.trials)?
+                .checked_mul(variants)?,
+        )?;
+        pool = pool.min(stage.keep * variants);
     }
     Some(total)
 }
@@ -325,6 +335,8 @@ fn effective_stages(a: &Arena) -> Vec<Stage> {
             .as_ref()
             .map_or_else(Vec::new, |select| select.tie_break.clone()),
         keep: a.select.as_ref().map_or(1, |select| select.keep),
+        sweeps: Vec::new(),
+        trials: 1,
     }]
 }
 
@@ -336,7 +348,7 @@ fn stage_label(stage: &Stage, index: usize) -> &str {
         .unwrap_or(if index == 0 { "select" } else { "stage" })
 }
 
-fn stage_candidates(a: &Arena, stage: &Stage, ranked: &[Rank<'_>]) -> Vec<String> {
+fn stage_candidates(a: &Arena, stage: &Stage, ranked: &[Rank]) -> Vec<String> {
     let mut rows: Vec<_> = ranked.iter().filter(|row| row.eligible).collect();
     let order: Vec<_> = std::iter::once(&stage.by)
         .chain(&stage.tie_break)
@@ -364,7 +376,7 @@ fn stage_candidates(a: &Arena, stage: &Stage, ranked: &[Rank<'_>]) -> Vec<String
     });
     rows.into_iter()
         .take(stage.keep)
-        .map(|row| row.name.to_owned())
+        .map(|row| row.name.clone())
         .collect()
 }
 
@@ -485,10 +497,7 @@ fn plan(path: &Path) -> Result<()> {
         "runs: up to {}",
         max_runs(&a, cs.len(), task_count(&datasets)).expect("validated run count")
     );
-    println!(
-        "budget: candidates={}, runs={}, wall={}s",
-        a.budget.candidates, a.budget.runs, a.budget.wall
-    );
+    println!("budget: runs={}, wall={}s", a.budget.runs, a.budget.wall);
 
     Ok(())
 }
@@ -502,7 +511,8 @@ fn run(path: &Path) -> Result<()> {
 async fn run_arena(path: &Path) -> Result<()> {
     let mut last_interrupt = None;
     let (a, root, datasets) = load_arena(path)?;
-    let mut candidates = candidates(&a, &root)?;
+    let initial = candidates(&a, &root)?;
+    let mut candidates: Vec<Box<Candidate>> = initial.into_iter().map(Box::new).collect();
     for candidate in &mut candidates {
         apply_provider_overrides(&mut candidate.harness)?;
     }
@@ -519,28 +529,11 @@ async fn run_arena(path: &Path) -> Result<()> {
     let uzda = uzda_binary();
     let tasks_per_candidate = task_count(&datasets);
     let mut output = output::Output::stdout();
-    output.comment(&format!(
-        "ryskati: {rid}\nbudget: {} candidates, {} runs, {}s wall",
-        a.budget.candidates, a.budget.runs, a.budget.wall
-    ))?;
-    let legend: Vec<_> = candidates
-        .iter()
-        .enumerate()
-        .map(|(index, candidate)| {
-            (
-                index + 1,
-                candidate
-                    .id
-                    .split('.')
-                    .next()
-                    .unwrap_or(candidate.id.as_str()),
-                &candidate.sweep_labels,
-            )
-        })
-        .collect();
-    output.candidates_table(&legend)?;
+    output.comment(&format!("ryskati: {rid}\nbudget: {}s wall", a.budget.wall))?;
+
     let start = std::time::Instant::now();
     for candidate in &candidates {
+        let candidate = candidate.as_ref();
         let cdir = candidate_root.join(&candidate.id);
         std::fs::create_dir_all(&cdir)?;
         let harness_path = cdir.join("harness.yaml");
@@ -553,15 +546,9 @@ async fn run_arena(path: &Path) -> Result<()> {
 
     let stages = effective_stages(&a);
     let metric_names: Vec<_> = a.metrics.iter().map(|metric| metric.name.clone()).collect();
-    let candidate_rows: Vec<_> = candidates
-        .iter()
-        .enumerate()
-        .map(|(index, candidate)| (candidate.id.as_str(), index + 1))
-        .collect();
     let mut pool: Vec<_> = (0..candidates.len()).collect();
     let mut ranked = BTreeMap::new();
     let mut selected = Vec::new();
-    let mut total = 0;
     let mut done = 0;
     let mut finished = true;
     let mut skipped_final = false;
@@ -569,16 +556,64 @@ async fn run_arena(path: &Path) -> Result<()> {
     for (index, stage) in stages.iter().enumerate() {
         let name = stage_label(stage, index);
         let last_round = index + 1 == stages.len();
+        if !stage.sweeps.is_empty() {
+            let parents = std::mem::take(&mut pool);
+            for parent_index in parents {
+                let (parent_name, parent_display, parent_harness, parent_id) = {
+                    let parent = candidates[parent_index].as_ref();
+                    (
+                        parent.display_name.clone(),
+                        parent.display_name.clone(),
+                        parent.harness.clone(),
+                        parent.id.clone(),
+                    )
+                };
+                let variants = sweep::expand(
+                    &format!("{}-{}", parent_display, name),
+                    parent_harness,
+                    &stage.sweeps,
+                )?;
+                for mut variant in variants {
+                    variant.display_name = format!("{}-{}", parent_name, variant.display_name);
+                    let mut labels = candidates[parent_index].sweep_labels.clone();
+                    labels.extend(variant.sweep_labels);
+                    variant.sweep_labels = labels;
+                    let variant_index = candidates.len();
+                    let cdir = candidate_root.join(&variant.id);
+                    std::fs::create_dir_all(&cdir)?;
+                    let harness_path = cdir.join("harness.yaml");
+                    let hs = dump(&variant.harness)?;
+                    std::fs::write(&harness_path, &hs)?;
+                    std::fs::write(
+                        cdir.join("origin.yaml"),
+                        dump(&serde_json::json!({
+                            "id": variant.id,
+                            "parent": parent_id,
+                            "stage": name,
+                            "sweeps": variant.values,
+                            "harness_hash": format!("sha256:{}", hash_bytes(hs.as_bytes())),
+                            "created": rid,
+                        }))?,
+                    )?;
+                    candidates.push(Box::new(variant));
+                    pool.push(variant_index);
+                }
+            }
+        }
+        let candidate_rows: Vec<_> = candidates
+            .iter()
+            .enumerate()
+            .map(|(number, candidate)| (candidate.id.as_str(), number + 1))
+            .collect();
         let results = if index == 0 {
             run_root.join("results")
         } else {
             run_root.join("rounds").join(name).join("results")
         };
-        total += pool.len() * tasks_per_candidate;
         let mut round = Vec::new();
         let mut skipped = false;
         for &candidate_index in &pool {
-            let candidate = &candidates[candidate_index];
+            let candidate = candidates[candidate_index].as_ref();
             let harness_path = candidate_root.join(&candidate.id).join("harness.yaml");
             let child_timeout = candidate
                 .harness
@@ -587,14 +622,22 @@ async fn run_arena(path: &Path) -> Result<()> {
                 .map(|seconds| Duration::from_secs(seconds.saturating_add(5)))
                 .unwrap_or(Duration::from_secs(60));
 
-            let mut aggregate = vec![Aggregate::default(); a.metrics.len()];
+            let mut trial_aggregates = Vec::new();
             let mut complete = true;
             let mut interrupted = false;
             let mut exhausted = false;
-            for dataset in &datasets {
-                let label = format!("{name} / №{} / {}", candidate_index + 1, dataset.name);
-                let progress = std::cell::Cell::new(0);
-                let ran = output.working(&label, &progress, dataset.tasks.len(), async {
+            for trial in 0..stage.trials {
+                let mut aggregate = vec![Aggregate::default(); a.metrics.len()];
+                for dataset in &datasets {
+                    let label = format!(
+                        "{name} / №{} / {} / run {}",
+                        candidate_index + 1,
+                        dataset.name,
+                        trial + 1
+                    );
+                    let progress = std::cell::Cell::new(0);
+                    let status = std::cell::RefCell::new(String::new());
+                    let ran = output.working(&label, &progress, dataset.tasks.len(), &status, async {
                 for task in &dataset.tasks {
                     let remaining = wall.saturating_sub(start.elapsed());
                     if remaining.is_zero() || done + progress.get() >= a.budget.runs {
@@ -636,7 +679,11 @@ async fn run_arena(path: &Path) -> Result<()> {
                         };
                         combined.add(value);
                     }
-                    let dir = results.join(&candidate.id).join(&dataset.name).join(&task.name);
+                    let dir = results
+                        .join(&candidate.id)
+                        .join(&dataset.name)
+                        .join(&task.name)
+                        .join(format!("trial-{}", trial + 1));
                     std::fs::create_dir_all(&dir)?;
                     std::fs::write(dir.join("trace.yaml"), trace)?;
                     std::fs::write(dir.join("usage.yaml"), dump(&usage)?)?;
@@ -645,24 +692,34 @@ async fn run_arena(path: &Path) -> Result<()> {
                     std::fs::write(dir.join("metric.yaml"), dump(&record)?)?;
                     complete &= error.is_none();
                     progress.set(progress.get() + 1);
+                    let compact = a.metrics.iter().zip(&aggregate)
+                        .filter_map(|(metric, value)| value.median().map(|value| format!("{} {}", output::short_metric(&metric.name), output::format_metric(value))))
+                        .collect::<Vec<_>>()
+                        .join("  ");
+                    *status.borrow_mut() = compact;
                 }
                 Ok::<_, anyhow::Error>(progress.get())
             }).await??;
-                done += ran;
-                complete &= ran == dataset.tasks.len();
-                if interrupted || ran != dataset.tasks.len() {
+                    done += ran;
+                    complete &= ran == dataset.tasks.len();
+                    if interrupted || ran != dataset.tasks.len() {
+                        break;
+                    }
+                }
+                if interrupted || exhausted {
                     break;
                 }
+                trial_aggregates.push(aggregate);
             }
-            let metrics: BTreeMap<_, _> = metric_values(&a, &aggregate, tasks_per_candidate)
+            let metrics: BTreeMap<_, _> = metric_values(&a, &trial_aggregates, tasks_per_candidate)
                 .into_iter()
                 .collect();
             round.push(Rank {
-                name: &candidate.id,
+                name: candidate.id.clone(),
                 eligible: complete && !interrupted && metrics[&stage.by].is_some(),
                 metrics,
                 checks: BTreeMap::new(),
-                stage: name,
+                stage: name.to_owned(),
             });
             if interrupted {
                 skipped = true;
@@ -707,7 +764,10 @@ async fn run_arena(path: &Path) -> Result<()> {
                 last_round,
             }
         };
-        let rows: Vec<_> = round.iter().map(|row| (row.name, &row.metrics)).collect();
+        let rows: Vec<_> = round
+            .iter()
+            .map(|row| (row.name.as_str(), &row.metrics))
+            .collect();
         output.stage_table(name, outcome, &rows, &candidate_rows, &metric_names)?;
         if skipped && !last_round {
             continue;
@@ -726,13 +786,6 @@ async fn run_arena(path: &Path) -> Result<()> {
             ))?;
             break;
         }
-        if !last_round {
-            output.comment(&format!(
-                "{name}: {} of {} candidates advance after gates and ranking",
-                selected.len(),
-                pool.len()
-            ))?;
-        }
         // Restore global order for presentation and deterministic ties in the next round.
         pool.retain(|&candidate| selected.iter().any(|id| *id == candidates[candidate].id));
     }
@@ -748,13 +801,25 @@ async fn run_arena(path: &Path) -> Result<()> {
         .map(String::as_str)
         .unwrap_or("none");
 
+    let winner_entries: Vec<_> = selected
+        .iter()
+        .filter_map(|id| {
+            candidates
+                .iter()
+                .enumerate()
+                .find(|(_, candidate)| &candidate.id == id)
+        })
+        .map(|(index, candidate)| {
+            (
+                index + 1,
+                candidate.id.split('.').next().unwrap_or(&candidate.id),
+                &candidate.sweep_labels,
+            )
+        })
+        .collect();
+    output.winners_table(&winner_entries)?;
     output.comment(&format!(
-        "runs: {done}/{total}\nwinner: {winner}\nselected: {}\nreport: {}",
-        if selected_numbers.is_empty() {
-            "none".into()
-        } else {
-            selected_numbers.join(", ")
-        },
+        "winner: {winner}\nreport: {}",
         run_root.join("report.md").display()
     ))?;
     if !finished {
@@ -769,34 +834,57 @@ async fn run_arena(path: &Path) -> Result<()> {
     Ok(())
 }
 
-#[derive(Clone, Copy, Default)]
+#[derive(Default, Clone)]
 struct Aggregate {
-    sum: f64,
-    measured: usize,
+    values: Vec<f64>,
 }
 
 impl Aggregate {
     fn add(&mut self, value: Option<f64>) {
         if let Some(value) = value {
-            self.sum += value;
-            self.measured += 1;
+            self.values.push(value);
         }
+    }
+
+    fn median(&self) -> Option<f64> {
+        median(&self.values)
+    }
+}
+
+fn median(values: &[f64]) -> Option<f64> {
+    if values.is_empty() {
+        return None;
+    }
+    let mut values = values.to_vec();
+    values.sort_by(f64::total_cmp);
+    let middle = values.len() / 2;
+    if values.len().is_multiple_of(2) {
+        Some((values[middle - 1] + values[middle]) / 2.0)
+    } else {
+        Some(values[middle])
     }
 }
 
 fn metric_values(
     a: &Arena,
-    aggregates: &[Aggregate],
+    trials: &[Vec<Aggregate>],
     expected: usize,
 ) -> Vec<(String, Option<f64>)> {
     a.metrics
         .iter()
-        .zip(aggregates)
-        .map(|(metric, aggregate)| {
-            let value = (aggregate.measured == expected && expected != 0)
-                .then(|| aggregate.sum / expected as f64)
-                .filter(|v| v.is_finite());
-            (metric.name.clone(), value)
+        .enumerate()
+        .map(|(index, metric)| {
+            let values: Vec<_> = trials
+                .iter()
+                .filter_map(|trial| {
+                    let aggregate = trial.get(index)?;
+                    (aggregate.values.len() == expected && expected != 0)
+                        .then(|| aggregate.median())
+                        .flatten()
+                })
+                .filter(|value| value.is_finite())
+                .collect();
+            (metric.name.clone(), median(&values))
         })
         .collect()
 }
@@ -850,29 +938,34 @@ fn normalize(s: &str) -> String {
         .to_lowercase()
 }
 #[derive(Clone, serde::Serialize)]
-struct Rank<'a> {
-    name: &'a str,
+struct Rank {
+    name: String,
     metrics: BTreeMap<String, Option<f64>>,
     checks: BTreeMap<String, bool>,
     eligible: bool,
-    stage: &'a str,
+    stage: String,
 }
 
-fn write_reports<'a>(
+fn write_reports(
     root: &Path,
     a: &Arena,
     rid: &str,
-    ranked: &[Rank<'a>],
+    ranked: &[Rank],
     complete: bool,
     selected: &[String],
-) -> Result<Vec<&'a str>> {
+) -> Result<Vec<String>> {
     use std::fmt::Write as _;
     let selected_refs: Vec<_> = selected
         .iter()
         .filter(|_| complete)
-        .filter_map(|id| ranked.iter().find(|row| row.name == id).map(|row| row.name))
+        .filter_map(|id| {
+            ranked
+                .iter()
+                .find(|row| row.name == *id)
+                .map(|row| row.name.clone())
+        })
         .collect();
-    let winner = selected_refs.first().copied();
+    let winner = selected_refs.first().cloned();
     let best = serde_json::json!({"run_id":rid,"winner":winner,"selected":selected_refs,"candidates":ranked});
     std::fs::write(root.join("best.yaml"), dump(&best)?)?;
     let mut md = format!(
@@ -909,7 +1002,7 @@ fn write_reports<'a>(
                     .map_or("—", |passed| if *passed { "true" } else { "false" })
             )?;
         }
-        let outcome = if selected.iter().any(|candidate| candidate == row.name) {
+        let outcome = if selected.iter().any(|candidate| candidate == &row.name) {
             "selected"
         } else if row.eligible {
             "not selected"
@@ -918,7 +1011,11 @@ fn write_reports<'a>(
         };
         writeln!(md, "| {outcome} |")?;
     }
-    writeln!(md, "\n## Winner\n\n`{}`", winner.unwrap_or("none"))?;
+    writeln!(
+        md,
+        "\n## Winner\n\n`{}`",
+        winner.as_deref().unwrap_or("none")
+    )?;
     std::fs::write(root.join("report.md"), md)?;
     Ok(selected_refs)
 }

@@ -57,7 +57,7 @@ impl Output {
         write_stdout(&self.stdout, "stages:\n")
     }
 
-    pub fn candidates_table(
+    pub fn winners_table(
         &mut self,
         entries: &[(usize, &str, &BTreeMap<String, String>)],
     ) -> io::Result<()> {
@@ -78,7 +78,7 @@ impl Output {
                 (cells, &[YELLOW, MAGENTA, CYAN][..])
             })
             .collect();
-        let mut output = format!("{}: |\n", self.paint("candidates", "\x1b[1;35m"));
+        let mut output = format!("{}: |\n", self.paint("winners", "\x1b[1;35m"));
         self.table(&mut output, "  ", header, rows);
         write_stdout(&self.stdout, &output)
     }
@@ -191,6 +191,7 @@ impl Output {
         label: &str,
         done: &std::cell::Cell<usize>,
         total: usize,
+        status: &std::cell::RefCell<String>,
         future: F,
     ) -> io::Result<F::Output> {
         if !self.tty {
@@ -224,7 +225,13 @@ impl Output {
                     let filled_bar = self.paint(&"█".repeat(filled), "\x1b[1;32m");
                     let empty_bar = self.paint(&"░".repeat(width - filled), "\x1b[2;34m");
                     let count = self.paint(&format!("{current}/{total}"), YELLOW);
-                    let progress = format!("{frame} {label} [{filled_bar}{empty_bar}] {count}");
+                    let live = status.borrow().clone();
+                    let live = if live.is_empty() {
+                        String::new()
+                    } else {
+                        format!("  {}", self.paint(&live, "\x1b[1;33m"))
+                    };
+                    let progress = format!("{frame} {label} [{filled_bar}{empty_bar}] {count}{live}");
                     write_stdout(spinner.stdout, &format!("{ERASE_LINE}{progress}"))?;
                 }
             }
@@ -242,7 +249,7 @@ impl Output {
     }
 }
 
-fn short_metric(name: &str) -> &str {
+pub fn short_metric(name: &str) -> &str {
     match name {
         "single_line" => "line",
         "length_max" => "short",
@@ -343,6 +350,10 @@ fn is_safe_plain_scalar(value: &str) -> bool {
     ) && value.parse::<f64>().is_err()
 }
 
+pub fn format_metric(value: f64) -> String {
+    format_number(value)
+}
+
 fn format_number(value: f64) -> String {
     if value.is_nan() {
         ".nan".to_owned()
@@ -426,7 +437,13 @@ mod tests {
         output.tty = false;
         assert_eq!(
             runtime
-                .block_on(output.working("work", &std::cell::Cell::new(0), 1, async { 42 }))
+                .block_on(output.working(
+                    "work",
+                    &std::cell::Cell::new(0),
+                    1,
+                    &std::cell::RefCell::new(String::new()),
+                    async { 42 },
+                ))
                 .unwrap(),
             42
         );

@@ -43,11 +43,14 @@ stages:
     tie_break: [tokens, wall]
     keep: 3
   - stage: final
+    sweeps:
+      - name: temperature
+        models[default].params.temperature: [0.0, 0.2]
+    trials: 3
     by: exact
     tie_break: [concise, wall]
     keep: 1
 
 budget:
-  candidates: 12
-  runs: 108
+  runs: 180
   wall: 1800

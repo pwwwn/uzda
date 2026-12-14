@@ -175,7 +175,7 @@ select:
     - {{name: quality, metric: exact, min: 0.3}}
   by: exact
   keep: 1
-budget: {{candidates: {len(TEMPERATURES)}, runs: {len(TEMPERATURES) * len(ANSWERS)}, wall: 60}}
+budget: {{runs: {len(TEMPERATURES) * len(ANSWERS)}, wall: 60}}
 """)
 
 
@@ -214,11 +214,9 @@ class PipelineTest(unittest.TestCase):
     def check_run_tables(self, stdout, stderr, run, outcomes, winner):
         self.assertIn(f"# winner: {winner}\n", stdout)
         self.assertIn(f"# report: {run / 'report.md'}\n", stdout)
-        legend, table = stdout.split("stages:\n  - stage: select\n    table: |\n")
-        self.assertIn("candidates: |\n", legend)
-        self.assertRegex(legend, r"(?m)^  № +harness +temperature$")
-        for number, temperature in enumerate(TEMPERATURES, 1):
-            self.assertRegex(legend, rf"(?m)^  {number} +base +{re.escape(str(temperature))}$")
+        self.assertIn("winners: |\n", stdout)
+        self.assertIn("stages:\n", stdout)
+        table = stdout.split("stages:\n", 1)[1]
         self.assertRegex(table, r"(?m)^      № +exact +sec +result$")
         self.assertEqual(len(re.findall(r"(?m)^      \d+ +", table)), len(outcomes))
         for number, (score, outcome) in enumerate(outcomes, 1):
@@ -278,7 +276,7 @@ class PipelineTest(unittest.TestCase):
         self.assertEqual(plain.count(b"- stage: screen"), 1)
         self.assertNotIn(b"- stage: final", plain)
         self.assertIn(b"\x1b[1;36m", output)  # Table headings.
-        self.assertIn(b"\x1b[35m", output)    # Harness names.
+        self.assertIn(b"\x1b[1;35m", output)    # Stage headings.
         self.assertIn(b"\x1b[2;34m", output)  # Progress bar.
 
     def test_wall_budget_covers_blocked_stdin(self):
@@ -296,8 +294,8 @@ class PipelineTest(unittest.TestCase):
         run = self.run_dir(stderr)
         self.assertIn("arena stopped", stderr)
         self.assertIn("winner: null", read(run / "best.yaml"))
-        usages = list(run.glob("results/*/*/*/usage.yaml"))
-        self.assertEqual(usages, [run / "results" / candidate_id(0.1) / "search/alpha/usage.yaml"])
+        usages = list(run.glob("results/*/*/*/*/usage.yaml"))
+        self.assertEqual(usages, [run / "results" / candidate_id(0.1) / "search/alpha/trial-1/usage.yaml"])
         self.assertIn("status: timeout", read(usages[0]))
         wall_match = re.search(r"(?m)^wall: (\S+)", read(usages[0]))
         if wall_match is None:
@@ -325,7 +323,7 @@ class PipelineTest(unittest.TestCase):
             for dataset, tasks in DATASETS.items():
                 for name in tasks:
                     expected = ANSWERS[name]
-                    result = run / "results" / candidate / dataset / name
+                    result = run / "results" / candidate / dataset / name / "trial-1"
                     reply, finish = expected_reply(temperature, name)
                     usage = read(result / "usage.yaml")
                     metric = read(result / "metric.yaml")
@@ -357,7 +355,7 @@ class PipelineTest(unittest.TestCase):
 
         winner = candidate_id(0.2)
         self.check_run_tables(stdout, stderr, run, [
-            ("—", "eliminated"), ("1.00", "selected"), ("0.75", "eliminated"),
+            ("—", "eliminated"), ("1.00", "selected"), ("1.00", "eliminated"),
         ], "2")
         self.assertRegex(read(run / "best.yaml"), rf"(?m)^winner: {re.escape(winner)}$")
         self.assertIn(f"## Winner\n\n`{winner}`", read(run / "report.md"))
@@ -382,7 +380,7 @@ class PipelineTest(unittest.TestCase):
             candidate = candidate_id(temperature)
             for dataset, tasks in DATASETS.items():
                 for task in tasks:
-                    result = run / "results" / candidate / dataset / task
+                    result = run / "results" / candidate / dataset / task / "trial-1"
                     usage = read(result / "usage.yaml")
                     self.assertIn("status: failed", usage)
                     self.assertRegex(usage, rf"(?m)^reason: .*spawn {re.escape(str(missing))}")

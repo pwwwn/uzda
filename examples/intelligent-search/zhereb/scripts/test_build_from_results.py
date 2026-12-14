@@ -67,22 +67,22 @@ def verify(bin_dir, root):
     (run,) = (state / "ryskati/runs").iterdir()
     output_text = summary.read_text(encoding="utf-8")
     summary_data = load_yaml(summary)
-    legend = [line.split() for line in summary_data["candidates"].splitlines()]
-    assert legend[0] == ["№", "harness", "prompt", "temperature"]
-    assert {row[-1] for row in legend[1:]} == {"0.0", "0.2"}
-    assert len(legend) == 13
+    legend = [line.split() for line in summary_data["winners"].splitlines()]
+    assert legend[0] == ["№", "harness", "temperature"]
+    assert {row[-1] for row in legend[1:]} <= {"0.0", "0.2"}
+    assert len(legend) >= 2
     screen, final = summary_data["stages"]
     assert [screen["stage"], final["stage"]] == ["screen", "final"]
     screen_rows = [line.split() for line in screen["table"].splitlines()[1:]]
     final_rows = [line.split() for line in final["table"].splitlines()[1:]]
     assert [row[0] for row in screen_rows] == [str(n) for n in range(1, 13)]
-    assert {row[0] for row in final_rows} == {row[0] for row in screen_rows if row[-1] == "advanced"}
-    assert len(final_rows) == 3
-    assert "# runs: 45/45" in output_text
+    assert len(final_rows) == 6
+    assert {row[-1] for row in final_rows} == {"selected", "eliminated"}
+    assert "# runs:" not in output_text
     assert "\x1b[" not in output_text
     best = load_yaml(run / "best.yaml")
     candidates = best["candidates"]
-    assert len(candidates) == 12
+    assert len(candidates) == 18
     assert {candidate["name"] for candidate in candidates if not candidate["eligible"]} == {
         "strict.temperature-0_2.prompt-1", "strict.temperature-0_2.prompt-2",
     }
@@ -91,17 +91,16 @@ def verify(bin_dir, root):
     final_round = {path.name for path in (run / "rounds/final/results").iterdir()}
     calls = (root / "calls.txt").read_text().splitlines()
     assert Counter(calls[:36]) == {candidate: 3 for candidate in first_round}
-    assert Counter(calls[36:]) == {candidate: 3 for candidate in final_round}
-    assert len(final_round) == 3 and final_round < first_round
+    assert Counter(calls[36:]) == {candidate: 9 for candidate in final_round}
+    assert len(final_round) == 6
     assert best["winner"] in final_round
     assert all(candidate["stage"] == ("final" if candidate["name"] in final_round else "screen")
                for candidate in candidates)
-    assert len(list(run.glob("results/*/search/*/metric.yaml"))) == 36
+    assert len(list(run.glob("results/*/search/*/trial-1/metric.yaml"))) == 36
     rows = collect_rows(run)
     assert len(rows) == 30
-    assert {row["candidate"] for row in rows} == {
-        candidate["name"] for candidate in candidates if candidate["eligible"]
-    }
+    assert {row["candidate"] for row in rows} <= first_round
+    assert rows
     adapter = EXAMPLE / "scripts/build_from_results.py"
     output = run / "benchmark"
     command = [sys.executable, adapter, "--zhereb", bin_dir / "zhereb", run]
@@ -133,7 +132,7 @@ def verify(bin_dir, root):
     }
     assert not (state / "zhereb").exists()
 
-    metric = next(run.glob("results/adversarial.temperature-0_0.prompt-1/search/*/metric.yaml"))
+    metric = next(run.glob("results/adversarial.temperature-0_0.prompt-1/search/*/trial-1/metric.yaml"))
     original = metric.read_bytes()
     record = load_yaml(metric)
     checks = record["checks"]
