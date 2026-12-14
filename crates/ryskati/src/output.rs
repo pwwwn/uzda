@@ -10,7 +10,7 @@ const RED: &str = "\x1b[31m";
 const YELLOW: &str = "\x1b[33m";
 const MAGENTA: &str = "\x1b[35m";
 
-const ERASE_LINE: &str = "\r\x1b[2K";
+const ERASE_LINE: &str = "\x1b[1G\x1b[2K";
 
 pub enum RoundOutcome<'a> {
     Ranked {
@@ -26,6 +26,13 @@ pub struct Output {
     stdout: io::Stdout,
     tty: bool,
     color: bool,
+    progress_active: bool,
+}
+
+impl Drop for Output {
+    fn drop(&mut self) {
+        let _ = self.finish_progress();
+    }
 }
 
 impl Output {
@@ -36,10 +43,12 @@ impl Output {
             stdout,
             tty,
             color: tty && std::env::var_os("NO_COLOR").is_none(),
+            progress_active: false,
         }
     }
 
     pub fn comment(&mut self, text: &str) -> io::Result<()> {
+        self.finish_progress()?;
         let mut output = String::new();
         for line in if text.is_empty() { "\n" } else { text }.lines() {
             let line = visible(line);
@@ -53,14 +62,61 @@ impl Output {
         write_stdout(&self.stdout, &output)
     }
 
-    pub fn stages(&mut self) -> io::Result<()> {
-        write_stdout(&self.stdout, "stages:\n")
+    /// Starts the append-only evaluation scalar for a stage.
+    pub fn begin_stage_table(&mut self, stage: &str, metrics: &[String]) -> io::Result<()> {
+        self.finish_progress()?;
+        let header = std::iter::once("№")
+            .chain(metrics.iter().map(|metric| short_metric(metric)))
+            .map(str::to_owned)
+            .collect::<Vec<_>>();
+        let output = format!(
+            "- stage: {}\n  eval: |\n    {}\n",
+            scalar(stage),
+            header.join("\t")
+        );
+        write_stdout(&self.stdout, &output)
     }
 
-    pub fn winners_table(
+    pub fn append_stage_row(
+        &mut self,
+        number: usize,
+        values: &BTreeMap<String, Option<f64>>,
+        metrics: &[String],
+    ) -> io::Result<()> {
+        self.finish_progress()?;
+        let mut cells = vec![number.to_string()];
+        cells.extend(metrics.iter().map(|metric| {
+            values
+                .get(metric)
+                .copied()
+                .flatten()
+                .map_or_else(|| "—".to_owned(), format_number)
+        }));
+        let mut output = String::from("    ");
+        for (index, cell) in cells.iter().enumerate() {
+            if index > 0 {
+                output.push('\t');
+            }
+            output.push_str(&self.paint(&visible(cell), if index == 0 { YELLOW } else { CYAN }));
+        }
+        output.push('\n');
+        write_stdout(&self.stdout, &output)
+    }
+
+    pub fn stage_result(&mut self, stage: &str, outcome: RoundOutcome<'_>) -> io::Result<()> {
+        let text = match outcome {
+            RoundOutcome::Ranked { .. } => return Ok(()),
+            RoundOutcome::Skipped => format!("{stage}: skipped"),
+            RoundOutcome::Incomplete => format!("{stage}: incomplete"),
+        };
+        self.comment(&text)
+    }
+
+    pub fn stage_winners(
         &mut self,
         entries: &[(usize, &str, &BTreeMap<String, String>)],
     ) -> io::Result<()> {
+        self.finish_progress()?;
         let mut header = vec!["№".to_owned(), "harness".to_owned()];
         if let Some((_, _, labels)) = entries.first() {
             header.extend(labels.keys().cloned());
@@ -78,68 +134,8 @@ impl Output {
                 (cells, &[YELLOW, MAGENTA, CYAN][..])
             })
             .collect();
-        let mut output = format!("{}: |\n", self.paint("winners", "\x1b[1;35m"));
-        self.table(&mut output, "  ", header, rows);
-        write_stdout(&self.stdout, &output)
-    }
-
-    pub fn stage_table(
-        &mut self,
-        stage: &str,
-        outcome: RoundOutcome<'_>,
-        ranked: &[(&str, &BTreeMap<String, Option<f64>>)],
-        candidates: &[(&str, usize)],
-        metrics: &[String],
-    ) -> io::Result<()> {
-        let header = std::iter::once("№")
-            .chain(metrics.iter().map(|metric| short_metric(metric)))
-            .chain(std::iter::once("result"))
-            .map(str::to_owned)
-            .collect();
-        let rows = ranked
-            .iter()
-            .map(|(name, values)| {
-                let number = candidates
-                    .iter()
-                    .find(|(id, _)| id == name)
-                    .map(|(_, number)| number.to_string())
-                    .expect("ranked candidate has a number");
-                let mut cells = vec![number];
-                cells.extend(metrics.iter().map(|metric| {
-                    values
-                        .get(metric)
-                        .copied()
-                        .flatten()
-                        .map_or_else(|| "—".to_owned(), format_number)
-                }));
-                let (result, color) = match outcome {
-                    RoundOutcome::Ranked {
-                        selected,
-                        last_round,
-                    } => {
-                        if selected.iter().any(|candidate| candidate == name) {
-                            (if last_round { "selected" } else { "advanced" }, GREEN)
-                        } else {
-                            ("eliminated", RED)
-                        }
-                    }
-                    RoundOutcome::Skipped => ("skipped", CYAN),
-                    RoundOutcome::Incomplete => ("incomplete", CYAN),
-                };
-                cells.push(result.into());
-                let colors = match color {
-                    GREEN => &[YELLOW, GREEN][..],
-                    RED => &[YELLOW, RED][..],
-                    _ => &[YELLOW, CYAN][..],
-                };
-                (cells, colors)
-            })
-            .collect();
-        let mut output = format!(
-            "  - stage: {}\n    table: |\n",
-            self.paint(&scalar(stage), "\x1b[1;35m"),
-        );
-        self.table(&mut output, "      ", header, rows);
+        let mut output = String::from("  win: |\n");
+        self.table(&mut output, "    ", header, rows);
         write_stdout(&self.stdout, &output)
     }
 
@@ -194,6 +190,19 @@ impl Output {
         status: &std::cell::RefCell<String>,
         future: F,
     ) -> io::Result<F::Output> {
+        self.working_from(label, done, 0, total, status, future)
+            .await
+    }
+
+    pub async fn working_from<F: Future>(
+        &mut self,
+        label: &str,
+        done: &std::cell::Cell<usize>,
+        offset: usize,
+        total: usize,
+        status: &std::cell::RefCell<String>,
+        future: F,
+    ) -> io::Result<F::Output> {
         if !self.tty {
             return Ok(future.await);
         }
@@ -203,7 +212,7 @@ impl Output {
             visible: false,
         };
         let mut future = std::pin::pin!(future);
-        let mut interval = tokio::time::interval(Duration::from_millis(100));
+        let mut interval = tokio::time::interval(Duration::from_millis(60));
         interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         let label = visible(label);
         let mut frames = ['|', '/', '-', '\\'].into_iter().cycle();
@@ -212,20 +221,29 @@ impl Output {
                 biased;
                 result = &mut future => break result,
                 _ = interval.tick() => {
+                    let current = (offset + done.get()).min(total);
+                    let live = status.borrow().clone();
                     let frame = frames.next().unwrap();
                     spinner.visible = true;
-                    let current = done.get();
                     let width = 24usize;
-                    let filled = width
-                        .saturating_mul(current.min(total))
-                        .checked_div(total)
-                        .unwrap_or(0);
+                    let denominator = total.max(1);
+                    let eighths = width * 8 * current / denominator;
+                    let full = eighths / 8;
+                    let partial = eighths % 8;
+                    let partials = [' ', '▏', '▎', '▍', '▌', '▋', '▊', '▉'];
+                    let mut filled_bar = "█".repeat(full);
+                    if partial > 0 && full < width {
+                        filled_bar.push(partials[partial]);
+                    }
+                    let used = full + usize::from(partial > 0);
+                    let empty_bar = "░".repeat(width.saturating_sub(used));
                     let frame = self.paint(&frame.to_string(), "\x1b[1;35m");
+                    let label = truncate(&label, 9);
+                    let live = truncate(&live, 12);
                     let label = self.paint(&label, "\x1b[3;36m");
-                    let filled_bar = self.paint(&"█".repeat(filled), "\x1b[1;32m");
-                    let empty_bar = self.paint(&"░".repeat(width - filled), "\x1b[2;34m");
+                    let filled_bar = self.paint(&filled_bar, "\x1b[1;32m");
+                    let empty_bar = self.paint(&empty_bar, "\x1b[2;34m");
                     let count = self.paint(&format!("{current}/{total}"), YELLOW);
-                    let live = status.borrow().clone();
                     let live = if live.is_empty() {
                         String::new()
                     } else {
@@ -236,8 +254,23 @@ impl Output {
                 }
             }
         };
-        spinner.clear()?;
+        if spinner.visible {
+            // Keep the cursor on the live line. The next table/comment owns
+            // clearing it and adding exactly one newline.
+            spinner.visible = false;
+            self.progress_active = true;
+        }
         Ok(result)
+    }
+
+    fn finish_progress(&mut self) -> io::Result<()> {
+        if self.progress_active {
+            // The next table row or comment replaces the live line directly.
+            // Adding a newline here creates a blank line before every row.
+            write_stdout(&self.stdout, ERASE_LINE)?;
+            self.progress_active = false;
+        }
+        Ok(())
     }
 
     fn paint(&self, value: &str, color: &str) -> String {
@@ -247,6 +280,15 @@ impl Output {
             value.to_owned()
         }
     }
+}
+
+fn truncate(value: &str, max: usize) -> String {
+    let mut output: String = value.chars().take(max).collect();
+    if value.chars().count() > max {
+        output.pop();
+        output.push('…');
+    }
+    output
 }
 
 pub fn short_metric(name: &str) -> &str {
@@ -368,7 +410,7 @@ fn format_number(value: f64) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{Output, YELLOW, format_number, scalar, visible};
+    use super::{ERASE_LINE, Output, YELLOW, format_number, scalar, visible};
 
     #[test]
     fn renders_aligned_block_rows_without_comments_or_color() {
@@ -426,6 +468,15 @@ mod tests {
         assert_eq!(format_number(f64::NAN), ".nan");
         assert_eq!(format_number(f64::INFINITY), ".inf");
         assert_eq!(format_number(f64::NEG_INFINITY), "-.inf");
+    }
+
+    #[test]
+    fn finishing_progress_only_clears_the_live_line() {
+        assert_eq!(ERASE_LINE, "\x1b[1G\x1b[2K");
+        let mut output = Output::stdout();
+        output.progress_active = true;
+        output.finish_progress().unwrap();
+        assert!(!output.progress_active);
     }
 
     #[test]

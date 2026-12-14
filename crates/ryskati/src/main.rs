@@ -76,7 +76,8 @@ struct Stage {
     metrics: Vec<String>,
     #[serde(default, rename = "gates", alias = "_checks")]
     checks: Vec<Check>,
-    by: String,
+    #[serde(default)]
+    by: Option<String>,
     #[serde(default)]
     tie_break: Vec<String>,
     keep: usize,
@@ -314,7 +315,13 @@ fn validate_arena(a: &Arena, root: &Path, tasks: usize) -> Result<()> {
             }
             stage.metrics.iter().map(String::as_str).collect()
         };
-        if !stage_metrics.contains(&stage.by.as_str())
+        let by = stage
+            .by
+            .as_deref()
+            .or_else(|| stage.checks.first().map(|check| check.metric.as_str()))
+            .or_else(|| stage.metrics.first().map(String::as_str))
+            .ok_or_else(|| anyhow::anyhow!("stage {} requires metrics or by", index + 1))?;
+        if !stage_metrics.contains(&by)
             || stage
                 .tie_break
                 .iter()
@@ -402,10 +409,7 @@ fn effective_stages(a: &Arena) -> Vec<Stage> {
             .select
             .as_ref()
             .map_or_else(Vec::new, |select| select.checks.clone()),
-        by: a
-            .select
-            .as_ref()
-            .map_or_else(String::new, |select| select.by.clone()),
+        by: a.select.as_ref().map(|select| select.by.clone()),
         tie_break: a
             .select
             .as_ref()
@@ -427,7 +431,13 @@ fn stage_label(stage: &Stage, index: usize) -> &str {
 
 fn stage_candidates(a: &Arena, stage: &Stage, ranked: &[Rank]) -> Vec<String> {
     let mut rows: Vec<_> = ranked.iter().filter(|row| row.eligible).collect();
-    let order: Vec<_> = std::iter::once(&stage.by)
+    let by = stage
+        .by
+        .as_deref()
+        .or_else(|| stage.checks.first().map(|check| check.metric.as_str()))
+        .or_else(|| stage.metrics.first().map(String::as_str))
+        .expect("validated stage metric");
+    let order: Vec<_> = std::iter::once(&by.to_owned())
         .chain(&stage.tie_break)
         .map(|name| {
             a.metrics
@@ -604,7 +614,7 @@ async fn run_arena(path: &Path) -> Result<()> {
     }
     let wall = Duration::try_from_secs_f64(a.budget.wall)?;
     let uzda = uzda_binary();
-    let tasks_per_candidate = task_count(&datasets);
+
     let mut output = output::Output::stdout();
     output.comment(&format!("ryskati: {rid}\nbudget: {}s wall", a.budget.wall))?;
 
@@ -629,7 +639,7 @@ async fn run_arena(path: &Path) -> Result<()> {
     let mut done = 0;
     let mut finished = true;
     let mut skipped_final = false;
-    output.stages()?;
+
     for (index, stage) in stages.iter().enumerate() {
         let name = stage_label(stage, index);
         let last_round = index + 1 == stages.len();
@@ -683,11 +693,7 @@ async fn run_arena(path: &Path) -> Result<()> {
         } else {
             stage.metrics.clone()
         };
-        let candidate_rows: Vec<_> = candidates
-            .iter()
-            .enumerate()
-            .map(|(number, candidate)| (candidate.id.as_str(), number + 1))
-            .collect();
+
         let results = if index == 0 {
             run_root.join("results")
         } else {
@@ -695,8 +701,13 @@ async fn run_arena(path: &Path) -> Result<()> {
         };
         let mut round = Vec::new();
         let mut skipped = false;
+        let mut table_started = false;
         for &candidate_index in &pool {
             let candidate = candidates[candidate_index].as_ref();
+            if !table_started {
+                output.begin_stage_table(name, &stage_metric_names)?;
+                table_started = true;
+            }
             let harness_path = candidate_root.join(&candidate.id).join("harness.yaml");
             let child_timeout = candidate
                 .harness
@@ -709,97 +720,91 @@ async fn run_arena(path: &Path) -> Result<()> {
             let mut complete = true;
             let mut interrupted = false;
             let mut exhausted = false;
-            for trial in 0..stage.trials {
-                let mut aggregate = vec![Aggregate::default(); a.metrics.len()];
-                for dataset in &datasets {
-                    let label = format!(
-                        "{name} / №{} / {} / run {}",
-                        candidate_index + 1,
-                        dataset.name,
-                        trial + 1
-                    );
-                    let progress = std::cell::Cell::new(0);
-                    let status = std::cell::RefCell::new(String::new());
-                    let ran = output.working(&label, &progress, dataset.tasks.len(), &status, async {
-                for task in &dataset.tasks {
-                    let remaining = wall.saturating_sub(start.elapsed());
-                    if remaining.is_zero() || done + progress.get() >= a.budget.runs {
-                        exhausted = true;
-                        break;
-                    }
-                    let begun = std::time::Instant::now();
-                    let result = ryskati::run::execute(&uzda, &harness_path, &task.input, child_timeout.min(remaining), &mut last_interrupt).await;
-                    let (usage, trace, error) = match result {
-                        Ok((usage, trace)) => {
-                            let error = (usage.status != ryskati::run::RunStatus::Ok)
-                                .then(|| usage.reason.clone().unwrap_or_else(|| "child_failed".into()));
-                            (usage, trace, error)
+            let progress = std::cell::Cell::new(0);
+            let status = std::cell::RefCell::new(String::new());
+            let label = format!("{name} / №{}", candidate_index + 1);
+            let total_work = task_count(&datasets) * stage.trials;
+            output.working_from(&label, &progress, 0, total_work, &status, async {
+                for trial in 0..stage.trials {
+                    let mut aggregate = vec![Aggregate::default(); a.metrics.len()];
+                    for dataset in &datasets {
+                        for task in &dataset.tasks {
+                            let remaining = wall.saturating_sub(start.elapsed());
+                            if remaining.is_zero() || done + progress.get() >= a.budget.runs {
+                                exhausted = true;
+                                break;
+                            }
+                            *status.borrow_mut() = format!("{} / {} / trial {}", dataset.name, task.name, trial + 1);
+                            let begun = std::time::Instant::now();
+                            let result = ryskati::run::execute(&uzda, &harness_path, &task.input, child_timeout.min(remaining), &mut last_interrupt).await;
+                            let (usage, trace, error) = match result {
+                                Ok((usage, trace)) => {
+                                    let error = (usage.status != ryskati::run::RunStatus::Ok)
+                                        .then(|| usage.reason.clone().unwrap_or_else(|| "child_failed".into()));
+                                    (usage, trace, error)
+                                }
+                                Err(e) => (ryskati::run::Run {
+                                    status: ryskati::run::RunStatus::Failed,
+                                    answer: None, steps: None, tokens: None,
+                                    wall: begun.elapsed().as_secs_f64(),
+                                    reason: Some(format!("{e:#}")),
+                                }, String::new(), Some("runner_error".into())),
+                            };
+                            if error.as_deref() == Some("abort") { bail!("interrupted"); }
+                            if error.as_deref() == Some("interrupted") {
+                                progress.set(progress.get() + 1);
+                                interrupted = true;
+                                break;
+                            }
+                            let mut checks = BTreeMap::new();
+                            for (metric, combined) in a.metrics.iter().zip(&mut aggregate) {
+                                let answer = usage.answer.as_deref().filter(|_| error.is_none());
+                                let check = answer.and_then(|answer| metric.check(answer, &task.expected));
+                                if metric.is_check() { checks.insert(&metric.name, check); }
+                                let value = match metric.calc.as_str() {
+                                    "tokens" => usage.tokens.map(|n| n as f64),
+                                    "wall" => Some(usage.wall),
+                                    _ => check.map(|value| if value { 1.0 } else { 0.0 }),
+                                };
+                                combined.add(value);
+                            }
+                            let dir = results.join(&candidate.id).join(&dataset.name).join(&task.name).join(format!("trial-{}", trial + 1));
+                            std::fs::create_dir_all(&dir)?;
+                            std::fs::write(dir.join("trace.yaml"), trace)?;
+                            std::fs::write(dir.join("usage.yaml"), dump(&usage)?)?;
+                            if let Some(answer) = &usage.answer { std::fs::write(dir.join("answer.txt"), answer)?; }
+                            let record = serde_json::json!({"task":task.name,"dataset":dataset.name,"candidate":candidate.id,"expected":task.expected,"actual":usage.answer,"checks":checks,"error":error});
+                            std::fs::write(dir.join("metric.yaml"), dump(&record)?)?;
+                            complete &= error.is_none();
+                            progress.set(progress.get() + 1);
+                            let compact = a.metrics.iter().zip(&aggregate)
+                                .filter_map(|(metric, value)| value.median().map(|value| format!("{} {}", output::short_metric(&metric.name), output::format_metric(value))))
+                                .collect::<Vec<_>>().join("  ");
+                            *status.borrow_mut() = format!("{} / {} / run {}  {}", dataset.name, task.name, trial + 1, compact);
                         }
-                        Err(e) => (ryskati::run::Run {
-                            status: ryskati::run::RunStatus::Failed,
-                            answer: None, steps: None, tokens: None,
-                            wall: begun.elapsed().as_secs_f64(),
-                            reason: Some(format!("{e:#}")),
-                        }, String::new(), Some("runner_error".into())),
-                    };
-                    if error.as_deref() == Some("abort") {
-                        bail!("interrupted");
+                        if interrupted || exhausted { break; }
                     }
-                    if error.as_deref() == Some("interrupted") {
-                        progress.set(progress.get() + 1);
-                        interrupted = true;
-                        break;
-                    }
-                    let mut checks = BTreeMap::new();
-                    for (metric, combined) in a.metrics.iter().zip(&mut aggregate) {
-                        let answer = usage.answer.as_deref().filter(|_| error.is_none());
-                        let check = answer.and_then(|answer| metric.check(answer, &task.expected));
-                        if metric.is_check() { checks.insert(&metric.name, check); }
-                        let value = match metric.calc.as_str() {
-                            "tokens" => usage.tokens.map(|n| n as f64),
-                            "wall" => Some(usage.wall),
-                            _ => check.map(|value| if value { 1.0 } else { 0.0 }),
-                        };
-                        combined.add(value);
-                    }
-                    let dir = results
-                        .join(&candidate.id)
-                        .join(&dataset.name)
-                        .join(&task.name)
-                        .join(format!("trial-{}", trial + 1));
-                    std::fs::create_dir_all(&dir)?;
-                    std::fs::write(dir.join("trace.yaml"), trace)?;
-                    std::fs::write(dir.join("usage.yaml"), dump(&usage)?)?;
-                    if let Some(answer) = &usage.answer { std::fs::write(dir.join("answer.txt"), answer)?; }
-                    let record = serde_json::json!({"task":task.name,"dataset":dataset.name,"candidate":candidate.id,"expected":task.expected,"actual":usage.answer,"checks":checks,"error":error});
-                    std::fs::write(dir.join("metric.yaml"), dump(&record)?)?;
-                    complete &= error.is_none();
-                    progress.set(progress.get() + 1);
-                    let compact = a.metrics.iter().zip(&aggregate)
-                        .filter_map(|(metric, value)| value.median().map(|value| format!("{} {}", output::short_metric(&metric.name), output::format_metric(value))))
-                        .collect::<Vec<_>>()
-                        .join("  ");
-                    *status.borrow_mut() = compact;
+                    if interrupted || exhausted { break; }
+                    trial_aggregates.push(aggregate);
                 }
                 Ok::<_, anyhow::Error>(progress.get())
             }).await??;
-                    done += ran;
-                    complete &= ran == dataset.tasks.len();
-                    if interrupted || ran != dataset.tasks.len() {
-                        break;
-                    }
-                }
-                if interrupted || exhausted {
-                    break;
-                }
-                trial_aggregates.push(aggregate);
-            }
-            let metrics: BTreeMap<_, _> = metric_values(&a, &trial_aggregates, tasks_per_candidate)
-                .into_iter()
-                .collect();
+            done += progress.get();
+            let metrics: BTreeMap<_, _> =
+                metric_values(&a, &trial_aggregates).into_iter().collect();
+            let candidate_number = candidate_index + 1;
+            output.append_stage_row(candidate_number, &metrics, &stage_metric_names)?;
             round.push(Rank {
                 name: candidate.id.clone(),
-                eligible: complete && !interrupted && metrics[&stage.by].is_some(),
+                eligible: complete
+                    && !interrupted
+                    && metrics[stage
+                        .by
+                        .as_deref()
+                        .or_else(|| stage.checks.first().map(|check| check.metric.as_str()))
+                        .or_else(|| stage.metrics.first().map(String::as_str))
+                        .expect("validated stage metric")]
+                    .is_some(),
                 metrics,
                 checks: BTreeMap::new(),
                 stage: name.to_owned(),
@@ -853,11 +858,30 @@ async fn run_arena(path: &Path) -> Result<()> {
                 last_round,
             }
         };
-        let rows: Vec<_> = round
-            .iter()
-            .map(|row| (row.name.as_str(), &row.metrics))
-            .collect();
-        output.stage_table(name, outcome, &rows, &candidate_rows, &stage_metric_names)?;
+        if !selected.is_empty() {
+            let winners: Vec<_> = selected
+                .iter()
+                .filter_map(|id| {
+                    candidates
+                        .iter()
+                        .enumerate()
+                        .find(|(_, candidate)| candidate.id == *id)
+                })
+                .map(|(index, candidate)| {
+                    (
+                        index + 1,
+                        candidate
+                            .id
+                            .split('.')
+                            .next()
+                            .unwrap_or(candidate.display_name.as_str()),
+                        &candidate.sweep_labels,
+                    )
+                })
+                .collect();
+            output.stage_winners(&winners)?;
+        }
+        output.stage_result(name, outcome)?;
         for (&candidate_index, row) in pool.iter().zip(round) {
             ranked.insert(candidate_index, row);
         }
@@ -886,23 +910,6 @@ async fn run_arena(path: &Path) -> Result<()> {
         .map(String::as_str)
         .unwrap_or("none");
 
-    let winner_entries: Vec<_> = selected
-        .iter()
-        .filter_map(|id| {
-            candidates
-                .iter()
-                .enumerate()
-                .find(|(_, candidate)| &candidate.id == id)
-        })
-        .map(|(index, candidate)| {
-            (
-                index + 1,
-                candidate.id.split('.').next().unwrap_or(&candidate.id),
-                &candidate.sweep_labels,
-            )
-        })
-        .collect();
-    output.winners_table(&winner_entries)?;
     output.comment(&format!(
         "winner: {winner}\nreport: {}",
         run_root.join("report.md").display()
@@ -950,11 +957,7 @@ fn median(values: &[f64]) -> Option<f64> {
     }
 }
 
-fn metric_values(
-    a: &Arena,
-    trials: &[Vec<Aggregate>],
-    expected: usize,
-) -> Vec<(String, Option<f64>)> {
+fn metric_values(a: &Arena, trials: &[Vec<Aggregate>]) -> Vec<(String, Option<f64>)> {
     a.metrics
         .iter()
         .enumerate()
@@ -963,9 +966,7 @@ fn metric_values(
                 .iter()
                 .filter_map(|trial| {
                     let aggregate = trial.get(index)?;
-                    (aggregate.values.len() == expected && expected != 0)
-                        .then(|| aggregate.median())
-                        .flatten()
+                    aggregate.median()
                 })
                 .filter(|value| value.is_finite())
                 .collect();
