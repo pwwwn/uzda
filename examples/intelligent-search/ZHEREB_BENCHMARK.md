@@ -1,6 +1,6 @@
-# Build the Intelligent Search benchmark from Ryskati results
+# Build the Intelligent Search benchmark from Ryskat results
 
-Use this workflow for an **existing, completed** Intelligent Search arena run. It does not run Uzda, Ryskati, or a provider. The fixture-only DAG at [`zhereb/manifest.yaml`](zhereb/manifest.yaml) uses the same split names but is not a fallback for missing result traces.
+Use this workflow for an **existing, completed** Intelligent Search arena run. It does not run Uzda, Ryskat, or a provider. The fixture-only DAG at [`zhereb/manifest.yaml`](zhereb/manifest.yaml) uses the same split names but is not a fallback for missing result traces.
 
 ## Build
 
@@ -10,10 +10,10 @@ From the repository root, with Python 3.9+ and Mike Farah `yq` v4 on `PATH`:
 cargo build --offline --locked -p zhereb
 python3 examples/intelligent-search/zhereb/scripts/build_from_results.py \
   --zhereb target/debug/zhereb \
-  /path/to/state/ryskati/runs/RUN_ID /tmp/intelligent-search-benchmark
+  /path/to/state/ryskat/runs/RUN_ID /tmp/intelligent-search-benchmark
 ```
 
-Pass the run directory itself, not its `results/` subdirectory or `best.yaml`. Ryskati resolves its state root from `UZDA_STATE_DIR`, otherwise an existing `$HOME/.uzda`, otherwise the working directory's `.uzda`. Use a new output directory outside `examples/`, for instance `benchmark/` inside the selected run directory. Inputs are read-only; the generated source batch, staged manifest, Zhereb cache and intermediate artifacts live in a disposable workspace. Only the exported package is copied to your chosen destination. `UZDA_STATE_DIR` alone would **not** redirect a manifest's `to:` path, which Zhereb resolves relative to the manifest.
+Pass the run directory itself, not its `results/` subdirectory or `best.yaml`. Ryskat resolves its state root from `UZDA_STATE_DIR`, otherwise an existing `$HOME/.uzda`, otherwise the working directory's `.uzda`. Use a new output directory outside `examples/`, for instance `benchmark/` inside the selected run directory. Inputs are read-only; the generated source batch, staged manifest, Zhereb cache and intermediate artifacts live in a disposable workspace. Only the exported package is copied to your chosen destination. `UZDA_STATE_DIR` alone would **not** redirect a manifest's `to:` path, which Zhereb resolves relative to the manifest.
 
 ## Input and output contracts
 
@@ -28,8 +28,7 @@ The package contains `reference.yaml` and `holdout.yaml` (flat lists with `datas
 ## Verify offline
 
 ```sh
-cargo build --offline --locked -p ryskati -p zhereb
-python3 -B examples/intelligent-search/zhereb/scripts/test_build_from_results.py target/debug
+cargo build --offline --locked -p ryskat -p zhereb
 python3 -B examples/intelligent-search/zhereb/scripts/test_build_from_results.py target/debug
 ```
 

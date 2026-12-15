@@ -8,6 +8,22 @@ datasets:
   - name: search
     path: tasks.yaml
 
+judges:
+  - name: answer_quality
+    harness: judges/answer-quality.yaml
+
+smiths:
+  - name: prompt_mutator
+    harness: smiths/prompt-mutator.yaml
+    allow: ["prompts[research].text"]
+    children: 1
+
+probes:
+  - name: citations
+    run: [python3, probes/check_citation.py]
+    fields:
+      citation_gap: number
+
 metrics:
   - name: exact
     calc: exact_normal
@@ -18,14 +34,17 @@ metrics:
     calc: length_max
     params:
       max_chars: 240
-  - name: tokens
-    calc: tokens
+  - name: answer_quality
+    judge: answer_quality
+  - name: citation_gap
+    probe: citations
+    field: citation_gap
   - name: wall
     calc: wall
 
 sweeps:
   - name: temperature
-    models[default].params.temperature: [0.0, 0.2]
+    models[default].params.temperature: [0.0, 0.2, 0.4, 0.6, 0.8]
   - name: prompt
     prompts[research].text:
       - |
@@ -37,18 +56,22 @@ sweeps:
 
 stages:
   - stage: screen
-    metrics: [exact, tokens, wall]
+    metrics: [exact, single_line, concise, wall]
+    by: exact
     gates:
       - exact: 0.3
-    tie_break: [tokens, wall]
+    tie_break: [wall]
     keep: 3
+    trials: 5
   - stage: final
-    metrics: [exact, concise, tokens, wall]
-    sweeps: [temperature]
-    trials: 3
-    tie_break: [concise, wall]
+    smith: prompt_mutator
+    metrics: [exact, concise, answer_quality, citation_gap, wall]
+    by: answer_quality
+    tie_break: [exact, citation_gap, wall]
     keep: 1
+    trials: 1
 
-budget:
-  runs: 180
-  wall: 1800
+policy:
+  sample: 12
+  seed: 42
+  promote: better

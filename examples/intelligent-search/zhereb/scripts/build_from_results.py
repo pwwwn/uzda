@@ -1,4 +1,4 @@
-"""Assemble a Zhereb benchmark from one completed Ryskati run."""
+"""Assemble a Zhereb benchmark from one completed Ryskat run."""
 
 import argparse
 import hashlib
@@ -49,7 +49,7 @@ def trace_prompt(path):
         raise ValueError(f"{path}: expected a nonempty Uzda event sequence")
     users = [event["user"] for event in events if "user" in event]
     if len(users) != 1:
-        raise ValueError(f"{path}: expected one user event for a Ryskati task")
+        raise ValueError(f"{path}: expected one user event for a Ryskat task")
     prompt = users[0]
     if isinstance(prompt, dict):
         prompt = prompt.get("text")
@@ -63,7 +63,7 @@ def trace_prompt(path):
 def collect_rows(run_dir):
     results = run_dir / "results"
     if not results.is_dir():
-        raise ValueError(f"{results}: expected a Ryskati results directory")
+        raise ValueError(f"{results}: expected a Ryskat results directory")
     required_checks = {
         metric["name"] for metric in load_mapping(EXAMPLE.parent / "arena.yaml")["metrics"]
         if metric["calc"] in BOOLEAN_CALCS
@@ -139,7 +139,7 @@ def build(run_dir, output, zhereb):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("run_dir", type=Path, help="Ryskati runs/<run-id> directory")
+    parser.add_argument("run_dir", type=Path, help="Ryskat runs/<run-id> directory")
     parser.add_argument("output", type=Path, help="new directory for the exported benchmark")
     parser.add_argument("--zhereb", default="zhereb", help="path to the Zhereb binary (default: PATH)")
     args = parser.parse_args()

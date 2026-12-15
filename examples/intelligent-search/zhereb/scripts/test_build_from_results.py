@@ -1,4 +1,4 @@
-"""Offline integration test; pass a directory containing ryskati and zhereb."""
+"""Offline integration test; pass a directory containing ryskat and zhereb."""
 
 from collections import Counter
 import hashlib
@@ -14,7 +14,7 @@ from textwrap import dedent
 from build_from_results import EXAMPLE, collect_rows, load_yaml
 
 
-# Ryskati still runs its real arena, evaluates answers, and writes the result tree.
+# Ryskat still runs its real arena, evaluates answers, and writes the result tree.
 # Only its provider-facing child is replaced. Use Uzda's on-disk event syntax.
 FAKE_UZDA = dedent('''\
     #!/usr/bin/env python3
@@ -62,43 +62,37 @@ def verify(bin_dir, root):
     lab = EXAMPLE.parent
     summary = root / "run.yaml"
     with summary.open("w", encoding="utf-8") as stdout:
-        subprocess.run([bin_dir / "ryskati", "run", lab / "arena.yaml"],
+        subprocess.run([bin_dir / "ryskat", "run", lab / "arena.yaml"],
                        env=env, stdout=stdout, check=True)
-    (run,) = (state / "ryskati/runs").iterdir()
+    (run,) = (state / "ryskat/runs").iterdir()
     output_text = summary.read_text(encoding="utf-8")
-    summary_data = load_yaml(summary)
-    legend = [line.split() for line in summary_data["winners"].splitlines()]
-    assert legend[0] == ["№", "harness", "temperature"]
-    assert {row[-1] for row in legend[1:]} <= {"0.0", "0.2"}
-    assert len(legend) >= 2
-    screen, final = summary_data["stages"]
-    assert [screen["stage"], final["stage"]] == ["screen", "final"]
-    screen_rows = [line.split() for line in screen["table"].splitlines()[1:]]
-    final_rows = [line.split() for line in final["table"].splitlines()[1:]]
-    assert [row[0] for row in screen_rows] == [str(n) for n in range(1, 13)]
-    assert len(final_rows) == 6
-    assert {row[-1] for row in final_rows} == {"selected", "eliminated"}
-    assert "# runs:" not in output_text
+    assert "# winner: " in output_text
+    assert "- stage: screen # 30 candidates" in output_text
+    assert "- stage: final" not in output_text
     assert "\x1b[" not in output_text
+    eval_table = output_text.split("  eval: |\n", 1)[1].split("  win:", 1)[0]
+    table_rows = [line for line in eval_table.splitlines() if line.startswith("    ")]
+    assert table_rows[0] == "    №\texact\tline\tconcise\tsec"
+    assert [line.split("\t", 1)[0].strip() for line in table_rows[1:]] == [
+        str(n) for n in range(1, 31)
+    ]
+    assert "\n\n" not in eval_table
     best = load_yaml(run / "best.yaml")
     candidates = best["candidates"]
-    assert len(candidates) == 18
+    assert len(candidates) == 30
     assert {candidate["name"] for candidate in candidates if not candidate["eligible"]} == {
         "strict.temperature-0_2.prompt-1", "strict.temperature-0_2.prompt-2",
     }
     assert best["winner"] in {candidate["name"] for candidate in candidates if candidate["eligible"]}
     first_round = {path.name for path in (run / "results").iterdir()}
-    final_round = {path.name for path in (run / "rounds/final/results").iterdir()}
     calls = (root / "calls.txt").read_text().splitlines()
-    assert Counter(calls[:36]) == {candidate: 3 for candidate in first_round}
-    assert Counter(calls[36:]) == {candidate: 9 for candidate in final_round}
-    assert len(final_round) == 6
-    assert best["winner"] in final_round
-    assert all(candidate["stage"] == ("final" if candidate["name"] in final_round else "screen")
-               for candidate in candidates)
-    assert len(list(run.glob("results/*/search/*/trial-1/metric.yaml"))) == 36
+    assert len(first_round) == 30
+    assert Counter(calls) == {candidate: 15 for candidate in first_round}
+    assert best["winner"] in first_round
+    assert all(candidate["stage"] == "screen" for candidate in candidates)
+    assert len(list(run.glob("results/*/search/*/trial-1/metric.yaml"))) == 90
     rows = collect_rows(run)
-    assert len(rows) == 30
+    assert len(rows) == 420
     assert {row["candidate"] for row in rows} <= first_round
     assert rows
     adapter = EXAMPLE / "scripts/build_from_results.py"
