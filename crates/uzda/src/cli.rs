@@ -2751,7 +2751,7 @@ cmds:
   - name: write_file
     run: python3 e2e_tools.py write {path} {content}
     desc: Write one project file in the workspace. Use this to create or repair Rust source.
-    schema: !file schemas/write.json
+    schema: !include schemas/write.json
     timeout: 10s
   - name: cargo_check
     run: sh -c 'cd project && cargo check'

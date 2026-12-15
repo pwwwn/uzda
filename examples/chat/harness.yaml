@@ -1,4 +1,4 @@
-url: http://127.0.0.1/v1
+url: http://127.0.0.1:9931/v1
 models:
   - name: default
     params: {temperature: 0, reasoning: false}
@@ -8,10 +8,19 @@ prompts:
     text: |
       Answer directly. State assumptions when they materially affect the answer. Ask one focused question if the request is ambiguous.
 
+messages:
+  - name: story
+    val:
+      - user: What is this project?
+      - model: It is a small terminal harness.
+
 stages:
   - name: conversation
     desc: Answer the participant.
     model: default
     prompt: [brief]
+    history:
+      use: story
+      mode: overlay
 
 budget: {turns: 8, time: 90}

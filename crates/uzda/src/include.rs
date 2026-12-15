@@ -22,8 +22,8 @@ pub fn read(path: &Path, limit: u64) -> anyhow::Result<String> {
     load().with_context(|| path.display().to_string())
 }
 
-pub fn file_ref(root: &Path, spec: &str) -> anyhow::Result<std::path::PathBuf> {
-    target(root, root, spec, "!file")
+pub fn read_ref(root: &Path, spec: &str) -> anyhow::Result<std::path::PathBuf> {
+    target(root, root, spec, "!read")
 }
 
 fn target(root: &Path, dir: &Path, spec: &str, tag: &str) -> anyhow::Result<std::path::PathBuf> {
@@ -56,7 +56,7 @@ pub fn parse_manifest<T: DeserializeOwned>(
     root: &Path,
     file: &Path,
 ) -> anyhow::Result<T> {
-    // The YAML library's strict tag mode rejects application tags before Serde can decode !file.
+    // The YAML library's strict tag mode rejects application tags before Serde can decode !read.
     parse_with(text, root, Some(file), crate::budget::MAX_INCLUDES, false)
 }
 
@@ -66,7 +66,14 @@ pub fn parse<T: DeserializeOwned>(text: &str, root: &Path, file: &Path) -> anyho
 
 #[cfg(unix)]
 pub fn chat(text: &str, root: &Path) -> anyhow::Result<String> {
-    parse_with(text, root, None, crate::budget::MAX_QUERY as u64, true)
+    let spec = text
+        .trim()
+        .strip_prefix("!include")
+        .context("expected !include PATH")?
+        .trim();
+    let spec: String = serde_saphyr::from_str(spec).context("invalid !include path")?;
+    let path = target(root, root, &spec, "!include")?;
+    read(&path, crate::budget::MAX_QUERY as u64).map_err(|error| anyhow::anyhow!("{error:#}"))
 }
 
 fn parse_with<T: DeserializeOwned>(
@@ -89,15 +96,7 @@ fn parse_with<T: DeserializeOwned>(
                 }
                 let text = read(&path, remaining)?;
                 remaining -= text.len() as u64;
-                let is_yaml = matches!(
-                    path.extension().and_then(|s| s.to_str()),
-                    Some("yaml" | "yml")
-                );
-                let text = if file.is_some() && is_yaml {
-                    text
-                } else {
-                    crate::yaml::quote(&text)
-                };
+
                 let id = path.to_str().context("!include path is not UTF-8")?;
                 Ok(ResolvedInclude::new(id, id, InputSource::Text(text)))
             };

@@ -1664,7 +1664,7 @@ mod behavior_tests {
         ))
         .await;
         fixture.write("manifest.yaml", &format!(
-                "model: {{url: {}}}\nskills:\n  - name: review\n    instr: !file review.md\nbudget: {{turns: 1}}\n",
+                "model: {{url: {}}}\nskills:\n  - name: review\n    instr: !read review.md\nbudget: {{turns: 1}}\n",
                 endpoint.trim_end_matches("/chat/completions")
             ))?;
         fixture.write(
@@ -1948,8 +1948,8 @@ mod behavior_tests {
     fn file_refs_reload_without_rewriting_manifest() -> anyhow::Result<()> {
         let dir = ManifestFixture::new()?;
         let manifest = concat!(
-            "model: {url: 'http://localhost/v1'}\nparams: !file params.yaml\n",
-            "prompts: [{name: base, text: !file 'base prompt.yaml'}]\n"
+            "model: {url: 'http://localhost/v1'}\nparams: !include params.yaml\n",
+            "prompts: [{name: base, text: !read 'base prompt.yaml'}]\n"
         );
         let path = dir.0.join("manifest.yaml");
         dir.write("manifest.yaml", manifest)?;
@@ -1990,7 +1990,7 @@ mod behavior_tests {
         outside.write("outside.txt", "outside")?;
         let assert_rejected = |spec: &str, expected: &str| -> anyhow::Result<()> {
             let path = crate::yaml::quote(spec);
-            for reference in [format!("text: !file {path}"), format!("path: {path}")] {
+            for reference in [format!("text: !read {path}"), format!("path: {path}")] {
                 dir.write(
                         "manifest.yaml",
                         &format!("model: {{url: 'http://localhost/v1'}}\nprompts: [{{name: base, {reference}}}]\n"),
@@ -2021,12 +2021,12 @@ mod behavior_tests {
             std::os::unix::fs::symlink(outside.0.join("outside.txt"), dir.0.join("escape.txt"))?;
             assert_rejected("escape.txt", "outside the root")?;
         }
-        for record in ["- user: !file outside.txt\n", "- user: !unknown text\n"] {
+        for record in ["- user: !read outside.txt\n", "- user: !unknown text\n"] {
             assert!(crate::trace::parse_records(record).is_err());
             dir.write("history.yaml", record)?;
             dir.write(
                     "manifest.yaml",
-                    "model: {url: 'http://localhost/v1'}\nmessages: [{name: demo, val: !file history.yaml}]\n",
+                    "model: {url: 'http://localhost/v1'}\nmessages: [{name: demo, val: !include history.yaml}]\n",
                 )?;
             assert!(crate::harness::compile(&dir.0.join("manifest.yaml")).is_err());
         }
@@ -2139,7 +2139,7 @@ mod behavior_tests {
         let write = |path: &str, text: &str| dir.write(path, text);
         std::fs::create_dir(dir.0.join("nested"))?;
         write("nested/prompt.md", "# Imported prompt\n")?;
-        write("nested/prompt.yaml", "text: !include prompt.md\n")?;
+        write("nested/prompt.yaml", "text: !read prompt.md\n")?;
         write("params.yaml", "max_tokens: 32\nseed: -7\n")?;
         write(
             "args.yaml",
@@ -2192,15 +2192,20 @@ mod behavior_tests {
         for (source, history, mode, live) in [
             ("path: saved.yaml", "demo", "overlay", true),
             ("val: !include saved.yaml", "demo", "overlay", true),
-            ("val: !file saved.yaml", "demo", "replace", false),
-            ("val: !file saved.yaml", "!file saved.yaml", "overlay", true),
+            ("val: !include saved.yaml", "demo", "replace", false),
+            (
+                "val: !include saved.yaml",
+                "!include saved.yaml",
+                "overlay",
+                true,
+            ),
         ] {
             let (endpoint, captured) = crate::netmock::mock_model("data: {\"choices\":[{\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n").await;
             let url = endpoint.trim_end_matches("/chat/completions");
             write(
                 "manifest.yaml",
                 &format!(
-                    "model: {{url: {url}}}\nparams: !file params.yaml\nprompts:\n  - {{name: base, text: !file nested/prompt.md}}\nmessages:\n  - {{name: demo, {source}}}\nskills:\n  - {{name: inspect, instr: !file skill.md}}\ncmds:\n  - {{name: print, run: 'printf {{label}} {{count}}', schema: !file args.yaml}}\nstages:\n  - name: z_first\n    desc: First.\n    prompt: [base]\n    calls: [print]\n    skills: [inspect]\n    history: {{use: {history}, mode: {mode}}}\n  - {{name: a_second, desc: Second.}}\n"
+                    "model: {{url: {url}}}\nparams: !include params.yaml\nprompts:\n  - {{name: base, text: !read nested/prompt.md}}\nmessages:\n  - {{name: demo, {source}}}\nskills:\n  - {{name: inspect, instr: !read skill.md}}\ncmds:\n  - {{name: print, run: 'printf {{label}} {{count}}', schema: !include args.yaml}}\nstages:\n  - name: z_first\n    desc: First.\n    prompt: [base]\n    calls: [print]\n    skills: [inspect]\n    history: {{use: {history}, mode: {mode}}}\n  - {{name: a_second, desc: Second.}}\n"
                 ),
             )?;
             let mut s = session().await;

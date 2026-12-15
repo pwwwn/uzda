@@ -1,7 +1,7 @@
 use crate::budget::{BRIEF_TURNS, CONTEXT_CHARS, REASON, STAGE_NAME};
 use crate::manifest::{
-    HistorySpec, Manifest, MessageSource, ModelParams, ObjectSchema, Param, ParamsSpec, StageDef,
-    refs, uniq, valid_name,
+    HistorySpec, HistoryUse, Manifest, MessageSource, ModelParams, ObjectSchema, Param, ParamsSpec,
+    SchemaSpec, StageDef, refs, uniq, valid_name,
 };
 use crate::trace::Entry;
 use anyhow::{Context, bail};
@@ -200,7 +200,9 @@ fn build(m: Manifest, dir: PathBuf) -> anyhow::Result<Harness> {
     let mut message_entries = HashMap::new();
     for x in m.messages {
         let entries = match x.source {
-            MessageSource::File(path) => path.resolve(&dir).and_then(|p| load_entries(&p)),
+            MessageSource::File(path) => {
+                crate::include::read_ref(&dir, &path).and_then(|p| load_entries(&p))
+            }
             MessageSource::Inline(records) => {
                 crate::trace::decode_records(records).map_err(anyhow::Error::msg)
             }
@@ -214,9 +216,6 @@ fn build(m: Manifest, dir: PathBuf) -> anyhow::Result<Harness> {
             .instr
             .resolve(&dir)
             .with_context(|| format!("skills[{n}].instr"))?;
-        if !p.is_file() {
-            bail!("skills[{n}].instr: file not found {}", p.display());
-        }
         skill_paths.insert(*n, p);
     }
     #[cfg(not(unix))]
@@ -238,11 +237,13 @@ fn build(m: Manifest, dir: PathBuf) -> anyhow::Result<Harness> {
         let params = t
             .schema
             .as_ref()
-            .map(|rel| {
-                let path = rel
-                    .resolve(&dir)
-                    .with_context(|| format!("cmds[{n}].schema"))?;
-                load_tool_schema(&path, n)
+            .map(|spec| match spec {
+                SchemaSpec::Inline(schema) => validate_tool_schema(schema.clone(), n),
+                SchemaSpec::Path(path) => {
+                    let path = crate::include::read_ref(&dir, path)
+                        .with_context(|| format!("cmds[{n}].schema"))?;
+                    load_tool_schema(&path, n)
+                }
             })
             .transpose()?;
         if params.is_none() && t.argv.is_some() {
@@ -464,8 +465,8 @@ fn load_params(spec: Option<&ParamsSpec>, dir: &Path, label: &str) -> anyhow::Re
         let params = match spec {
             None => ModelParams::default(),
             Some(ParamsSpec::Inline(params)) => params.clone(),
-            Some(ParamsSpec::File(path)) => {
-                let file = path.resolve(dir)?;
+            Some(ParamsSpec::Path(path)) => {
+                let file = crate::include::read_ref(dir, path)?;
                 let text = crate::include::read(&file, crate::budget::MAX_INCLUDES)?;
                 let root = file
                     .parent()
@@ -541,7 +542,11 @@ fn load_tool_schema(p: &Path, tool: &str) -> anyhow::Result<Vec<Param>> {
     let text = crate::include::read(&file, crate::budget::MAX_INCLUDES).with_context(at)?;
     let root = file.parent().context("schema has no parent directory")?;
     let schema: ObjectSchema = crate::include::parse(&text, root, &file).with_context(at)?;
-    let params = schema.into_params().with_context(at)?;
+    validate_tool_schema(schema, tool).with_context(at)
+}
+
+fn validate_tool_schema(schema: ObjectSchema, tool: &str) -> anyhow::Result<Vec<Param>> {
+    let params = schema.into_params()?;
     for param in &params {
         if !valid_name(&param.name) {
             bail!(
@@ -663,11 +668,15 @@ fn resolve_history(
     h.turns = turns;
     h.percent = percent;
     if let Some(u) = source {
-        h.base = match u.legacy_path().and_then(|name| messages.get(name)) {
-            Some(entries) => entries.clone(),
-            None => u
-                .resolve(dir)
-                .and_then(|path| load_entries(&path))
+        h.base = match u {
+            HistoryUse::Alias(name) => match messages.get(name) {
+                Some(entries) => entries.clone(),
+                None => crate::include::read_ref(dir, name)
+                    .and_then(|path| load_entries(&path))
+                    .with_context(|| format!("{field}.use"))?,
+            },
+            HistoryUse::Inline(records) => crate::trace::decode_records(records.clone())
+                .map_err(anyhow::Error::msg)
                 .with_context(|| format!("{field}.use"))?,
         };
         if h.replace && h.base.is_empty() {

@@ -39,14 +39,14 @@ pub enum ResultRecord {
     Legacy(String),
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub(super) enum StoredTool {
     Call(CallRecord),
     Result(ResultRecord),
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(untagged, deny_unknown_fields)]
 pub(super) enum StoredEntry {
     Tool {
@@ -62,20 +62,20 @@ pub(super) enum StoredEntry {
     Legacy(Entry),
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 pub(super) struct CompletedTool {
     name: String,
     #[serde(flatten)]
     result: ToolOutcome,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 pub(super) struct NamedTool {
     #[serde(flatten)]
     tools: std::collections::BTreeMap<String, ToolOutcome>,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ToolOutcome {
     args: serde_json::Value,

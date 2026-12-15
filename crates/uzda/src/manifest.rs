@@ -78,67 +78,55 @@ impl ModelParams {
     }
 }
 
-/// A reference is resolved when loading a harness, not when parsing the manifest.
-pub struct FileRef {
+/// A text reference is resolved when the harness is loaded, not while parsing YAML.
+pub struct ReadRef {
     path: String,
-    confined: bool,
 }
 
-impl FileRef {
+impl ReadRef {
     fn tagged(path: String) -> Self {
-        Self {
-            path,
-            confined: true,
-        }
+        Self { path }
     }
 
     fn legacy(path: String) -> Self {
-        Self {
-            path,
-            confined: false,
-        }
-    }
-
-    pub fn legacy_path(&self) -> Option<&str> {
-        (!self.confined).then_some(self.path.as_str())
+        Self { path }
     }
 
     pub fn resolve(&self, root: &std::path::Path) -> anyhow::Result<std::path::PathBuf> {
-        crate::include::file_ref(root, &self.path)
+        crate::include::read_ref(root, &self.path)
     }
 }
 
-impl From<&str> for FileRef {
+impl From<&str> for ReadRef {
     fn from(path: &str) -> Self {
         Self::legacy(path.into())
     }
 }
 
 #[derive(Deserialize)]
-enum FileTag {
-    #[serde(rename = "file")]
-    File(String),
+enum ReadTag {
+    #[serde(rename = "read")]
+    Read(String),
 }
 
-impl<'de> Deserialize<'de> for FileRef {
+impl<'de> Deserialize<'de> for ReadRef {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
         #[derive(Deserialize)]
         #[serde(untagged)]
         enum Repr {
-            Tagged(FileTag),
+            Tagged(ReadTag),
             Legacy(String),
         }
         Ok(match Repr::deserialize(d)? {
-            Repr::Tagged(FileTag::File(path)) => Self::tagged(path),
+            Repr::Tagged(ReadTag::Read(path)) => Self::tagged(path),
             Repr::Legacy(path) => Self::legacy(path),
         })
     }
 }
 
-// Keep references as paths until the harness is loaded.
 pub enum ParamsSpec {
     Inline(ModelParams),
-    File(FileRef),
+    Path(String),
 }
 
 impl<'de> Deserialize<'de> for ParamsSpec {
@@ -148,11 +136,9 @@ impl<'de> Deserialize<'de> for ParamsSpec {
         enum Repr {
             Inline(ModelParams),
             Legacy { path: String },
-            Tagged(FileTag),
         }
         Ok(match Repr::deserialize(d)? {
-            Repr::Tagged(FileTag::File(path)) => Self::File(FileRef::tagged(path)),
-            Repr::Legacy { path } => Self::File(FileRef::legacy(path)),
+            Repr::Legacy { path } => Self::Path(path),
             Repr::Inline(params) => Self::Inline(params),
         })
     }
@@ -164,7 +150,7 @@ fn default_name() -> String {
 
 pub struct PromptDef {
     pub name: String,
-    pub path: Option<FileRef>,
+    pub path: Option<ReadRef>,
     pub text: Option<String>,
     pub policy: String,
 }
@@ -174,7 +160,7 @@ impl<'de> Deserialize<'de> for PromptDef {
         #[derive(Deserialize)]
         #[serde(untagged)]
         enum Text {
-            File(FileTag),
+            Read(ReadTag),
             Inline(String),
         }
         #[derive(Deserialize)]
@@ -189,8 +175,8 @@ impl<'de> Deserialize<'de> for PromptDef {
         }
         let f = Fields::deserialize(d)?;
         let (path, text) = match (f.path, f.text) {
-            (Some(path), None) => (Some(FileRef::legacy(path)), None),
-            (None, Some(Text::File(FileTag::File(path)))) => (Some(FileRef::tagged(path)), None),
+            (Some(path), None) => (Some(ReadRef::legacy(path)), None),
+            (None, Some(Text::Read(ReadTag::Read(path)))) => (Some(ReadRef::tagged(path)), None),
             (None, Some(Text::Inline(text))) => (None, Some(text)),
             _ => {
                 return Err(serde::de::Error::custom(
@@ -217,7 +203,7 @@ pub struct MessageDef {
 }
 
 pub enum MessageSource {
-    File(FileRef),
+    File(String),
     Inline(Vec<crate::trace::StoredEntry>),
 }
 
@@ -226,25 +212,18 @@ impl<'de> Deserialize<'de> for MessageDef {
         #[derive(Deserialize)]
         #[serde(untagged, deny_unknown_fields)]
         enum Repr {
-            File { name: String, path: String },
-            Value { name: String, val: Source },
-        }
-        #[derive(Deserialize)]
-        #[serde(untagged)]
-        enum Source {
-            Tagged(FileTag),
-            Inline(Vec<crate::trace::StoredEntry>),
+            File {
+                name: String,
+                path: String,
+            },
+            Value {
+                name: String,
+                val: Vec<crate::trace::StoredEntry>,
+            },
         }
         let (name, source) = match Repr::deserialize(d)? {
-            Repr::File { name, path } => (name, MessageSource::File(FileRef::legacy(path))),
-            Repr::Value {
-                name,
-                val: Source::Inline(records),
-            } => (name, MessageSource::Inline(records)),
-            Repr::Value {
-                name,
-                val: Source::Tagged(FileTag::File(path)),
-            } => (name, MessageSource::File(FileRef::tagged(path))),
+            Repr::File { name, path } => (name, MessageSource::File(path)),
+            Repr::Value { name, val } => (name, MessageSource::Inline(val)),
         };
         Ok(Self { name, source })
     }
@@ -255,7 +234,7 @@ impl<'de> Deserialize<'de> for MessageDef {
 pub struct SkillDef {
     #[serde(default)]
     pub name: String,
-    pub instr: FileRef,
+    pub instr: ReadRef,
     #[serde(default)]
     pub desc: String,
 }
@@ -273,7 +252,7 @@ pub struct ToolDef {
     #[serde(default = "default_timeout", deserialize_with = "de_timeout")]
     pub timeout: Duration,
     #[serde(default)]
-    pub schema: Option<FileRef>,
+    pub schema: Option<SchemaSpec>,
     #[serde(default)]
     pub shell: bool,
     #[serde(default)]
@@ -284,6 +263,26 @@ pub struct ToolDef {
 
 fn default_timeout() -> Duration {
     Duration::from_secs(30)
+}
+
+pub enum SchemaSpec {
+    Inline(ObjectSchema),
+    Path(String),
+}
+
+impl<'de> Deserialize<'de> for SchemaSpec {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum Repr {
+            Inline(ObjectSchema),
+            Path(String),
+        }
+        Ok(match Repr::deserialize(d)? {
+            Repr::Inline(schema) => Self::Inline(schema),
+            Repr::Path(path) => Self::Path(path),
+        })
+    }
 }
 
 #[derive(Deserialize)]
@@ -365,6 +364,7 @@ pub struct Param {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
+#[derive(Clone)]
 pub struct ObjectSchema {
     #[serde(rename = "type")]
     object: ObjectType,
@@ -378,12 +378,14 @@ pub struct ObjectSchema {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "lowercase")]
+#[derive(Clone)]
 enum ObjectType {
     Object,
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
+#[derive(Clone)]
 struct Property {
     #[serde(rename = "type")]
     kind: Kind,
@@ -483,7 +485,7 @@ pub enum HistorySpec {
     Alias(String),
     Policy {
         #[serde(default)]
-        r#use: Option<FileRef>,
+        r#use: Option<HistoryUse>,
         #[serde(default)]
         mode: Option<String>,
         #[serde(default)]
@@ -491,6 +493,13 @@ pub enum HistorySpec {
         #[serde(default)]
         percent: Option<usize>,
     },
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+pub enum HistoryUse {
+    Alias(String),
+    Inline(Vec<crate::trace::StoredEntry>),
 }
 
 #[derive(Deserialize, Clone, Copy)]
