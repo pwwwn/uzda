@@ -1,29 +1,29 @@
 # Uzda
 
-**Run agent harnesses, compare their behavior, and build benchmarks from their traces.**
+**Run agents, compare their behavior, inspect what they did, and turn validated results into reusable datasets.**
 
-This Rust workspace uses YAML for harnesses, task sets, and traces. Each tool has its own command-line entry point.
+This Rust workspace uses YAML for harnesses, task sets, traces, and data manifests. Each tool has its own command-line entry point; traces are the evidence connecting a run to its inputs, tool calls, outputs, and evaluation results.
 
 | Tool | Role |
 | --- | --- |
 | `uzda` | Runs a harness against a streaming OpenAI-compatible endpoint and records a YAML trace. |
-| `ryskati` | Evaluates harness variants on task sets and ranks candidates through configured tournament rounds. |
-| `zhereb` | Builds artifacts from traces and other inputs with a content-addressed cache. |
+| `ryskat` | Evaluates harness variants on task sets and ranks candidates through configured tournament rounds. |
+| `zhereb` | Filters, splits, transforms, and exports declared YAML/JSONL data with a content-addressed cache. Raw session traces may need conversion first. |
 | `manezh` | Provides a browser interface for observing Uzda sessions. |
 
 ## Quick start
 
-Build with Rust supporting edition 2024. The live examples use a provider at `http://localhost:9931/v1` with model `default`.
+Build with Rust supporting edition 2024. The live examples expect an OpenAI-compatible provider already running at `http://localhost:9931/v1` with model `default`; Uzda does not start that provider for you. Configure a different endpoint or model in the harness before running the live examples.
 
 ```sh
 cargo build --workspace --locked
 
 target/debug/uzda run examples/chat/harness.yaml --query 'What is the capital of Latvia?'
-target/debug/ryskati validate examples/intelligent-search/arena.yaml
-target/debug/ryskati run examples/intelligent-search/arena.yaml
+target/debug/ryskat validate examples/intelligent-search/arena.yaml
+target/debug/ryskat run examples/intelligent-search/arena.yaml
 ```
 
-The [chat example](examples/chat/harness.yaml) makes a single request. The [Intelligent Search example](examples/intelligent-search/README.md) compares two harnesses across 12 candidates. Each tournament round evaluates its entire pool before applying `gates` and ranking the survivors. The next round evaluates only those survivors. Redirect `ryskati run` to capture the numbered `candidates` legend and the round tables under `stages` as YAML. The example also builds a YAML benchmark from the resulting traces.
+The [chat example](examples/chat/harness.yaml) makes a single request. The [Intelligent Search example](examples/intelligent-search/README.md) shows how Ryskat compares harness variants and how to replay saved answers or build a benchmark from passing results. Ryskat writes each candidate's metric row as it completes, then applies stage gates and ranking. Redirected stdout contains append-only YAML tables; `best.yaml` and `report.md` in the run directory hold structured results. See [Traces and observability](#traces-and-observability) for where the underlying traces live and what they contain.
 
 ### Terminal pipelines
 
@@ -153,7 +153,7 @@ models:
     params: {reasoning: false}
 
 prompts:
-  base: !file prompts/base.md
+  base: !read prompts/base.md
 
 messages:
   demo:
@@ -187,29 +187,37 @@ provider URL is top-level, while `models.<profile>.id` is the provider model
 identifier. Each model profile can carry generation `params`, and a stage can
 select a profile and override those parameters.
 
-Use `!file` for manifest data stored in another file. Paths are relative to
-the manifest directory, including when a reference comes from an included
-fragment. Quote paths containing spaces. Absolute paths, `..`, directories,
-and symlinks leading outside the manifest directory are rejected.
+Use `!read` when a field needs the entire contents of a UTF-8 file as text:
 
-| Field | Example | Loaded as |
-| --- | --- | --- |
-| `prompts.<name>` | `base: !file "prompts/base prompt.md"` | UTF-8 text, even with a `.yaml` extension |
-| `messages.<name>` | `demo: !file history/demo.yaml` | YAML trace records |
-| `stages.<name>.history.use` | `use: !file history/demo.yaml` | YAML trace records |
-| `models[].params` | `params: !file settings/generation.yaml` | YAML generation parameters |
-| `cmds[].schema` | `schema: !file schemas/read.yaml` | Standard JSON Schema YAML |
-| `skills.<name>.instr` | `instr: !file skills/review.md` | UTF-8 text read when the skill is called |
+```yaml
+prompts:
+  - name: base
+    text: !read "prompts/base prompt.md"
+skills:
+  - name: review
+    instr: !read skills/review.md
+```
 
-References are resolved at runtime; Uzda never substitutes file contents back
-into the manifest on disk. Reload the harness to pick up changes to prompts,
-history, parameters, or schemas. `run: cat` is a command, not a file reference.
+Use `!include` when the referenced file contains YAML data. It inserts the
+parsed YAML node at that location, so mappings, sequences, scalars, and JSON
+(YAML-compatible) files keep their types. For example, model parameters,
+message records, history, and tool schemas can all be included directly:
 
-Unlike `!file`, `!include` inserts a YAML node from `.yaml`/`.yml` files and
-raw UTF-8 text from other files while parsing trusted configuration. Its paths
-are relative to the containing file and stay under the root document's
-directory. Cycles and oversized imports are rejected. Reading a saved session
-trace never resolves tags.
+```yaml
+params: !include settings/generation.yaml
+cmds:
+  - name: read
+    run: cat
+    schema: !include schemas/read.json
+```
+
+Both tags require a relative path under the manifest directory; paths from
+included YAML fragments are relative to the fragment. Absolute paths, `..`,
+directories, and symlinks escaping the manifest directory are rejected.
+Includes are expanded only while parsing configuration, are bounded in size,
+and cycles are rejected. Saved session traces do not resolve manifest tags.
+The older explicit `path:` form remains supported for text prompts and named
+message/history files; `run: cat` is a command, not a file reference.
 
 A `messages` entry can also be an inline trace sequence. Merely declaring a
 source does not send it to the model. Select it with a stage's `history.use`.
@@ -274,14 +282,38 @@ the local model template; other providers or templates may ignore or reject it.
 | `UZDA_API_KEY` | Bearer token sent to the model endpoint. |
 | `UZDA_TOKEN` | Require a bearer token for API requests. |
 | `UZDA_CORS_ORIGIN` | Additional allowed web origin or `*`. |
-| `UZDA_STATE_DIR` | Explicit state root for Uzda, Ryskati, and Zhereb. |
+| `UZDA_STATE_DIR` | Explicit shared state root for Uzda, Ryskat, and Zhereb. Ryskat stores runs under `ryskat/runs/` within this root. |
 | `HOME` | Supplies the existing `~/.uzda` fallback. |
 
 The HTTP host guard accepts localhost names and loopback addresses. Local origins are allowed by default. The separate observer does not provide a field for `UZDA_TOKEN`; use an authenticated client or an appropriate proxy when a token is configured.
 
 ## Traces and observability
 
-The state root is `UZDA_STATE_DIR` when set, an existing `~/.uzda` otherwise, or `.uzda` in the current directory. Uzda appends ordinary YAML records in `traces/<id>.yaml` under that root. Committed text records use inline or literal YAML scalars. A live model response grows in one `|2+` scalar, without a format-marker comment. Uzda's reader decodes escaped control characters and removes the separator before the next record. A generic YAML reader can parse the records but sees those escapes literally. Opening a trace never invents results for unmatched calls. Successful transfer tool results determine the stage without adding lifecycle noise to the trace. Runtime lifecycle events are logged to the server terminal; SSE provides only useful live events. Traces are not encrypted or automatically redacted: they and the model endpoint may receive sensitive inputs and tool output.
+Traces are records of what happened, not automatically clean training examples. The state root is `UZDA_STATE_DIR` when set, an existing `~/.uzda` otherwise, or `.uzda` in the current directory. Uzda stores interactive/session traces at `<state-root>/traces/<id>.yaml`. Ryskat stores evaluation results under `<state-root>/ryskat/runs/<run-id>/results/`; each task trial typically has a `trace.yaml`, `usage.yaml`, and `metric.yaml`. A trace records the conversation and agent actions; the sibling usage and metric files record execution status and evaluation. Repeated trials and reruns are separate files, not necessarily independent examples.
+
+To find and inspect local session traces:
+
+```sh
+state_root="${UZDA_STATE_DIR:-$HOME/.uzda}"
+find "$state_root/traces" -maxdepth 1 -type f -name '*.yaml' -printf '%T@ %p\n' | sort -nr | head
+sed -n '1,100p' "$state_root/traces/TRACE_ID.yaml"
+```
+
+For an evaluation trial, inspect its trace together with the sibling metadata, for example:
+
+```sh
+sed -n '1,160p' "$HOME/.uzda/ryskat/runs/RUN_ID/results/CANDIDATE/DATASET/TASK/trial-1/trace.yaml"
+cat "$HOME/.uzda/ryskat/runs/RUN_ID/results/CANDIDATE/DATASET/TASK/trial-1/usage.yaml"
+cat "$HOME/.uzda/ryskat/runs/RUN_ID/results/CANDIDATE/DATASET/TASK/trial-1/metric.yaml"
+```
+
+If `UZDA_STATE_DIR` is set, replace `$HOME/.uzda` with that state root. For a running server, `GET /traces` lists recent traces and `GET /trace/{id}` reads one; see [HTTP API](#http-api).
+
+Ryskat can replay saved candidate answers without calling the model; see [Replay saved traces](examples/intelligent-search/README.md#replay-saved-traces-without-launching-an-agent). To make a benchmark from a completed run, use the documented [results-to-benchmark workflow](examples/intelligent-search/README.md#build-a-benchmark-from-results), which selects passing results and preserves reference/holdout splits. Zhereb operates on declared data sources and stage artifacts; it does not automatically turn every raw Uzda session or Ryskat trace into a curated dataset. Inspect and convert traces into the expected YAML/JSONL row format first, and keep evaluation metadata when it is needed for filtering or provenance.
+
+Uzda appends ordinary YAML records in `traces/<id>.yaml`. Committed text records use inline or literal YAML scalars. A live model response grows in one `|2+` scalar, without a format-marker comment. Uzda's reader decodes escaped control characters and removes the separator before the next record. A generic YAML reader can parse the records but sees those escapes literally. Opening a trace never invents results for unmatched calls. Successful transfer tool results determine the stage without adding lifecycle noise to the trace. Runtime lifecycle events are logged to the server terminal; SSE provides useful live events.
+
+Traces are not encrypted or automatically redacted. They may contain user prompts, model output, tool arguments, and tool output; the configured model endpoint also receives request content. Review access, redact secrets and personal data, and check consent and retention requirements before sharing traces or using them for training.
 
 ## Limitations and security
 
@@ -300,7 +332,7 @@ cargo fmt --all -- --check
 cargo test --workspace --locked
 cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo build --workspace --locked
-python3 -B crates/ryskati/tests/pipeline_e2e.py
+python3 -B crates/ryskat/tests/pipeline_e2e.py
 ```
 
 ## License
