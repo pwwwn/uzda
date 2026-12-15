@@ -128,7 +128,7 @@ pub struct Budget {
 impl Plan {
     pub fn load(path: &Path) -> Result<(Self, PathBuf)> {
         let text = std::fs::read_to_string(path).with_context(|| path.display().to_string())?;
-        let plan: Self = serde_saphyr::from_str(&text).context("parse ryskati manifest")?;
+        let plan: Self = serde_saphyr::from_str(&text).context("parse ryskat manifest")?;
         let root = path.parent().unwrap_or(Path::new(".")).canonicalize()?;
         plan.validate(&root)?;
         Ok((plan, root))

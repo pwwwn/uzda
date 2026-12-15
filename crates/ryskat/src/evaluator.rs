@@ -1,7 +1,7 @@
 pub mod calc {
     #![allow(dead_code)]
 
-    use crate::ryskati::{plan::Task, run::Run};
+    use crate::ryskat::{plan::Task, run::Run};
     use anyhow::{Result, bail};
     use serde::Deserialize;
     use std::collections::BTreeMap;
@@ -67,7 +67,7 @@ pub mod calc {
 
 #[allow(dead_code)]
 pub mod gate {
-    use crate::ryskati::plan::Check;
+    use crate::ryskat::plan::Check;
     use anyhow::{Result, bail};
     #[derive(Debug, Clone, PartialEq)]
     pub struct Verdict {

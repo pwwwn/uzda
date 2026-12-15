@@ -3,7 +3,7 @@ pub mod cache {
     use ring::digest::{SHA256, digest};
     use std::path::{Path, PathBuf};
 
-    pub const PROTOCOL_VERSION: &str = "ryskati-job-v1";
+    pub const PROTOCOL_VERSION: &str = "ryskat-job-v1";
 
     #[derive(Debug, Clone, PartialEq, Eq)]
     pub struct JobKey(pub String);
@@ -112,7 +112,7 @@ pub mod hash {
         use super::*;
         #[test]
         fn known_digest() {
-            let p = std::env::temp_dir().join(format!("ryskati-hash-{}", std::process::id()));
+            let p = std::env::temp_dir().join(format!("ryskat-hash-{}", std::process::id()));
             std::fs::write(&p, b"abc").unwrap();
             assert_eq!(
                 file(&p).unwrap(),
@@ -124,7 +124,7 @@ pub mod hash {
 }
 
 pub mod index {
-    use crate::ryskati::journal;
+    use crate::ryskat::journal;
     use anyhow::Result;
     use std::path::Path;
     pub fn reindex(root: &Path) -> Result<usize> {
@@ -152,7 +152,7 @@ pub mod lock {
             let file = match OpenOptions::new().write(true).create_new(true).open(&path) {
                 Ok(f) => f,
                 Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-                    bail!("ryskati is already running: {}", path.display())
+                    bail!("ryskat is already running: {}", path.display())
                 }
                 Err(e) => return Err(e.into()),
             };

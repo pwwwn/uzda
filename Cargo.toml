@@ -1,7 +1,6 @@
 [workspace]
-members = ["crates/uzda", "crates/ryskati", "crates/zhereb", "crates/manezh"]
+members = ["crates/uzda", "crates/ryskat", "crates/zhereb", "crates/manezh"]
 resolver = "2"
-
 
 [profile.release]
 lto = "fat"

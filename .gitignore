@@ -2,3 +2,4 @@
 *.log
 .uzda/
 __pycache__/
+.ruff_cache

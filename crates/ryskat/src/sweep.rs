@@ -27,9 +27,11 @@ pub(super) fn expand(name: &str, harness: Value, sweeps: &[Sweep]) -> Result<Vec
         return Ok(vec![Candidate {
             id: name.to_owned(),
             display_name: name.to_owned(),
+            harness_name: name.to_owned(),
             values: BTreeMap::new(),
             sweep_labels: BTreeMap::new(),
             harness,
+            replay: None,
         }]);
     }
 
@@ -72,12 +74,12 @@ pub(super) fn expand(name: &str, harness: Value, sweeps: &[Sweep]) -> Result<Vec
         let mut segments = Vec::with_capacity(groups.len());
 
         let mut remainder = ordinal;
-        // Decode the Cartesian product with the last field varying fastest.
-        for (((sweep, fields), pointers), id_labels) in groups.iter().rev() {
+        // Decode in manifest order: the first sweep and field vary fastest.
+        for (((sweep, fields), pointers), id_labels) in &groups {
             let start = remainder;
             let mut selected = serde_json::Map::new();
             let mut single = None;
-            for (field, pointer) in fields.iter().zip(pointers).rev() {
+            for (field, pointer) in fields.iter().zip(pointers) {
                 let index = remainder % field.choices.len();
                 remainder /= field.choices.len();
                 let value = &field.choices[index];
@@ -112,7 +114,7 @@ pub(super) fn expand(name: &str, harness: Value, sweeps: &[Sweep]) -> Result<Vec
             values.insert(sweep.name.clone(), value);
         }
         let mut id = name.to_owned();
-        for segment in segments.iter().rev() {
+        for segment in &segments {
             id.push_str(segment);
         }
         // Keep the visible identifier compact. The full sweep assignment is
@@ -121,9 +123,11 @@ pub(super) fn expand(name: &str, harness: Value, sweeps: &[Sweep]) -> Result<Vec
         candidates.push(Candidate {
             id,
             display_name,
+            harness_name: name.to_owned(),
             values,
             sweep_labels,
             harness,
+            replay: None,
         });
     }
     Ok(candidates)
@@ -191,6 +195,23 @@ fn valid_name(name: &str) -> bool {
         && name
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+}
+
+pub(super) fn resolve_prompt_text_path(root: &Value, path: &str) -> Result<String> {
+    let parts = parse_path(path)?;
+    ensure!(
+        matches!(
+            parts.as_slice(),
+            [Part::Key("prompts"), Part::Named(_), Part::Key("text")]
+        ),
+        "smith paths must select a named prompt text, for example prompts[research].text"
+    );
+    let pointer = resolve(root, &parts)?;
+    ensure!(
+        root.pointer(&pointer).is_some_and(Value::is_string),
+        "smith path {path:?} must point to prompt text"
+    );
+    Ok(pointer)
 }
 
 fn parse_path(path: &str) -> Result<Vec<Part<'_>>> {
@@ -331,12 +352,12 @@ mod tests {
         let candidates = expand("other", base, &sweeps).unwrap();
         assert_eq!(candidates.len(), 12);
         for (i, candidate) in candidates.iter().enumerate() {
-            let enabled = [json!(true), json!(false), Value::Null][i / 4].clone();
-            let params = [json!({"token": 1}), json!([false])][i / 2 % 2].clone();
-            let text = ["one", "two"][i % 2];
+            let enabled = [json!(true), json!(false), Value::Null][i % 3].clone();
+            let params = [json!({"token": 1}), json!([false])][i / 3 % 2].clone();
+            let text = ["one", "two"][i / 6];
             assert_eq!(
                 candidate.id,
-                format!("other.settings-{}.prompt-{}", i / 2 + 1, i % 2 + 1)
+                format!("other.settings-{}.prompt-{}", i % 6 + 1, i / 6 + 1)
             );
             assert_eq!(
                 candidate.harness["model"],
@@ -366,14 +387,19 @@ mod tests {
         ];
         let candidates = expand("base", base.clone(), &sweeps).unwrap();
         assert_eq!(candidates[0].id, "base.temperature-0_0.workflow-1");
-        assert_eq!(candidates[2].id, "base.temperature-0_2.workflow-1");
+        assert_eq!(candidates[1].id, "base.temperature-0_2.workflow-1");
+        assert_eq!(candidates[2].id, "base.temperature-0_0.workflow-2");
         assert_eq!(candidates[0].display_name, "base-1");
         assert_eq!(candidates[2].display_name, "base-3");
-        assert_eq!(candidates[2].harness["text"], "../../unsafe");
+        assert_eq!(candidates[1].harness["text"], "../../unsafe");
+        assert_eq!(candidates[2].harness["text"], "next");
         assert_eq!(candidates[0].sweep_labels["temperature"], "0.0");
-        assert_eq!(candidates[2].sweep_labels["temperature"], "0.2");
-        assert_eq!(candidates[2].sweep_labels["workflow"], "1");
+        assert_eq!(candidates[1].sweep_labels["temperature"], "0.2");
+        assert_eq!(candidates[1].sweep_labels["workflow"], "1");
+        assert_eq!(candidates[2].sweep_labels["workflow"], "2");
+        assert_eq!(candidates[2].sweep_labels["temperature"], "0.0");
         assert_eq!(candidates[3].sweep_labels["workflow"], "2");
+        assert_eq!(candidates[3].sweep_labels["temperature"], "0.2");
 
         let collisions = [sweep(
             "workflow",
@@ -514,6 +540,27 @@ mod tests {
             json!({"name":"second", "text":"new"})
         );
         assert_eq!(candidates[0].harness["prompts"][1]["text"], "old");
+    }
+
+    #[test]
+    fn resolves_named_prompt_text_for_smith() {
+        let harness = serde_json::json!({
+            "prompts": [{"name": "research", "text": "Search carefully."}]
+        });
+        assert_eq!(
+            resolve_prompt_text_path(&harness, "prompts[research].text").unwrap(),
+            "/prompts/0/text"
+        );
+    }
+
+    #[test]
+    fn rejects_invalid_smith_prompt_paths() {
+        let harness = serde_json::json!({
+            "prompts": [{"name": "research", "text": "Search carefully."}]
+        });
+        assert!(resolve_prompt_text_path(&harness, "prompts[missing].text").is_err());
+        assert!(resolve_prompt_text_path(&harness, "prompts[research].name").is_err());
+        assert!(resolve_prompt_text_path(&harness, "/prompts/0/text").is_err());
     }
 
     #[test]
