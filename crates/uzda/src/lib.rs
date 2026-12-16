@@ -90,7 +90,8 @@ pub fn run_cli_entry() -> Result<(), Box<dyn std::error::Error>> {
             json,
             verbose,
             quiet,
-        }) => local_runtime()?.block_on(run_cli(manifest, query, json, verbose, quiet)),
+            script,
+        }) => local_runtime()?.block_on(run_cli(manifest, query, json, verbose, quiet, script)),
         Ok(cli::Command::Chat {
             manifest,
             resume,
@@ -218,15 +219,25 @@ pub mod engine {
     }
 
     pub async fn run(manifest: &Path, query: impl Into<String>) -> Result<Run> {
+        run_script(manifest, vec![query.into()]).await
+    }
+
+    pub async fn run_script(manifest: &Path, turns: Vec<String>) -> Result<Run> {
+        anyhow::ensure!(
+            !turns.is_empty(),
+            "script must contain at least one user turn"
+        );
         let harness = Arc::new(crate::harness::compile(manifest).context("compile harness")?);
         let trace = crate::trace::Trace::create()
             .await
             .map_err(|e| anyhow::anyhow!("create trace: {e:?}"))?;
         let trace_id = trace.id.clone();
         let rig = crate::make_rig().map_err(|e| anyhow::anyhow!("create rig: {e}"))?;
-        let session = crate::session::Session::new(rig, harness, trace, query.into(), None)
+        let mut turns = turns.into_iter();
+        let first = turns.next().expect("non-empty script checked");
+        let session = crate::session::Session::new(rig, harness, trace, first, None)
             .map_err(|e| anyhow::anyhow!("create session: {e:?}"))?;
-        let (result, trace) = session.run_with_trace().await;
+        let (result, trace) = session.run_script_with_trace(turns.collect()).await;
         let status = if matches!(
             result.end,
             crate::session::End::Answer | crate::session::End::Finish
@@ -294,12 +305,53 @@ async fn run_cli(
     json: bool,
     verbose: bool,
     quiet: bool,
+    script: bool,
 ) -> Result<(), Box<dyn std::error::Error>> {
     use std::io::{IsTerminal, Read};
     let path = manifest(manifest_path).unwrap_or_else(|e| exit_with_error(2, &e.to_string()));
     let stdin_tty = std::io::stdin().is_terminal();
     let mut query = words.join(" ");
-    if query == "-" || (query.is_empty() && !stdin_tty) {
+    let mut script_turns = None;
+    if script {
+        if stdin_tty || !query.is_empty() {
+            exit_with_error(
+                2,
+                "--script requires a JSON array on stdin and no query arguments",
+            );
+        }
+        let mut input = Vec::new();
+        std::io::stdin()
+            .lock()
+            .take((budget::MAX_QUERY + 1) as u64)
+            .read_to_end(&mut input)?;
+        if input.len() > budget::MAX_QUERY {
+            exit_with_error(2, "script input is too large");
+        }
+        let turns: Vec<String> = serde_json::from_slice(&input).unwrap_or_else(|error| {
+            exit_with_error(
+                2,
+                &format!("script must be a JSON array of strings: {error}"),
+            )
+        });
+        if turns.is_empty()
+            || turns
+                .iter()
+                .any(|turn| turn.trim().is_empty() || turn.len() > budget::MAX_QUERY)
+        {
+            exit_with_error(
+                2,
+                "script must contain non-empty user turns within the query limit",
+            );
+        }
+        query = turns[0].clone();
+        script_turns = Some(
+            turns
+                .into_iter()
+                .skip(1)
+                .collect::<std::collections::VecDeque<_>>(),
+        );
+    }
+    if query == "-" || (query.is_empty() && !stdin_tty && !script) {
         let mut input = Vec::new();
         std::io::stdin()
             .lock()
@@ -327,7 +379,21 @@ async fn run_cli(
         .stop_handle()
         .ok_or_else(|| "run is not registered".to_string())?;
     let text = (!json).then(session::TextStream::default);
-    let turn = cli::terminal_turn(session, verbose, quiet, text);
+    let turn: std::pin::Pin<
+        Box<
+            dyn std::future::Future<
+                    Output = Result<(session::RunResult, trace::Trace), tokio::task::JoinError>,
+                >,
+        >,
+    > = if let Some(turns) = script_turns {
+        Box::pin(async move {
+            Ok(session
+                .run_script_with_trace(turns.into_iter().collect())
+                .await)
+        })
+    } else {
+        Box::pin(cli::terminal_turn(session, verbose, quiet, text))
+    };
     #[cfg(unix)]
     let (result, signal_code) = {
         use tokio::signal::unix::{SignalKind, signal};
@@ -352,7 +418,7 @@ async fn run_cli(
     use session::End;
     let code = signal_code.unwrap_or(match result.end {
         End::Answer | End::Finish => 0,
-        End::ModelDown | End::TraceError => 1,
+        End::ModelDown | End::LoopDetected | End::TraceError => 1,
         End::Stopped => 130,
         _ => 3,
     });

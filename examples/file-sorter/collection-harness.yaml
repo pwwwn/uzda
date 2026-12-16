@@ -1,0 +1,40 @@
+url: http://127.0.0.1:9931/v1
+
+models:
+  - name: default
+    params: {temperature: 0, reasoning: false, max_tokens: 4096, stream: false}
+
+prompts:
+  - name: organizer
+    text: !file prompts/agent_system.md
+
+cmds:
+  - name: read_document
+    desc: Read one exact existing supported document path before classifying a proposed move.
+    run: python3 bin/read_document.py {path}
+    schema: !include schemas/read_file.yaml
+    timeout: 40
+  - name: inspect_collection
+    desc: Inspect a directory collection. The argument must be an existing directory, never a document file.
+    run: python3 bin/inspect_collection.py {path}
+    schema: !include schemas/read_file.yaml
+    timeout: 600
+  - name: validate_move_plan
+    desc: Validate a complete move plan without changing files; root must be the collection directory.
+    run: python3 bin/plan_moves.py plan {root} {moves}
+    schema: !include schemas/move_plan.yaml
+    timeout: 40
+  - name: apply_move_plan
+    desc: Apply only the exact previously validated plan within the collection root; keeps an undo journal.
+    run: python3 bin/plan_moves.py apply {root} {moves}
+    schema: !include schemas/move_plan.yaml
+    timeout: 120
+
+stages:
+  - name: organize_collection
+    desc: Inspect the given collection directory, compare structures, and safely sort only evidence-backed document outliers.
+    prompt: [organizer]
+    calls: [inspect_collection, read_document, validate_move_plan, apply_move_plan]
+    finish: true
+
+budget: {turns: 12, time: 600}

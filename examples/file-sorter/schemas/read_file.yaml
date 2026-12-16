@@ -1,0 +1,4 @@
+properties:
+  path:
+    type: string
+    description: Path to one local document relative to the Uzda working directory.

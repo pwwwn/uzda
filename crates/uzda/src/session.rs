@@ -1,4 +1,7 @@
-use crate::budget::{BACKOFF_MS, INBOX, MAX_CALLS, MAX_ERRORS, MAX_STALLS, MODEL_TIMEOUT, REASON};
+use crate::budget::{
+    BACKOFF_MS, INBOX, MAX_CALLS, MAX_ERRORS, MAX_IDENTICAL_TOOL_CYCLES, MAX_STALLS, MODEL_TIMEOUT,
+    REASON,
+};
 use crate::exec::{self, Call};
 use crate::harness::{Harness, Stage};
 use crate::model::{self, Message};
@@ -157,6 +160,7 @@ pub enum End {
     Truncated,
     Filtered,
     NoAnswer,
+    LoopDetected,
     TraceError,
 }
 
@@ -173,6 +177,7 @@ impl End {
             Self::Truncated => "truncated",
             Self::Filtered => "content_filter",
             Self::NoAnswer => "no_answer",
+            Self::LoopDetected => "loop_detected",
             Self::TraceError => "trace_error",
         }
     }
@@ -260,11 +265,11 @@ impl TextStream {
 fn text_stream_preserves_fragments_and_adds_only_missing_newline() {
     let mut bytes = Vec::new();
     let mut stream = TextStream::default();
-    stream.append("При", &mut bytes);
+    stream.append("Bon", &mut bytes);
     assert!(bytes.is_empty());
-    stream.append("вет\n", &mut bytes);
+    stream.append("jour\n", &mut bytes);
     stream.finish(&mut bytes, true).unwrap();
-    assert_eq!(bytes, "Привет\n".as_bytes());
+    assert_eq!(bytes, "Bonjour\n".as_bytes());
 
     let mut bytes = Vec::new();
     let mut stream = TextStream::default();
@@ -306,6 +311,8 @@ pub struct Session {
     stop: Stopped,
     stalls: u32,
     errors: u32,
+    loop_detected: bool,
+    tool_cycles: VecDeque<String>,
     _guard: LiveGuard,
 }
 
@@ -368,6 +375,8 @@ impl Session {
             stop: stopped,
             stalls: 0,
             errors: 0,
+            loop_detected: false,
+            tool_cycles: VecDeque::new(),
             _guard: guard,
         })
     }
@@ -629,15 +638,31 @@ impl Session {
         self.run_with_trace().await.0
     }
 
-    pub async fn run_with_trace(mut self) -> (RunResult, Trace) {
+    pub async fn run_with_trace(self) -> (RunResult, Trace) {
+        self.run_script_with_trace(Vec::new()).await
+    }
+
+    pub async fn run_script_with_trace(mut self, turns: Vec<String>) -> (RunResult, Trace) {
         self.emit("session_start", json!({"trace_id": self.trace.id}));
         let query = std::mem::take(&mut self.query);
         let user = self.user_entry(None, query);
         self.record(user).await;
-        let end = match self.exhausted() {
+        let mut end = match self.exhausted() {
             Some(end) => end,
             None => self.cycle().await,
         };
+        for turn in turns {
+            if !matches!(end, End::Answer | End::Finish) || self.trace.broken {
+                break;
+            }
+            self.answer = None;
+            self.tool_cycles.clear();
+            self.record(self.user_entry(None, turn)).await;
+            end = match self.exhausted() {
+                Some(end) => end,
+                None => self.cycle().await,
+            };
+        }
         self.inbox.close();
         self.drain_inbox().await;
         let end = if self.trace.broken {
@@ -662,9 +687,12 @@ impl Session {
                 Err,
             ),
             message: match end {
-                End::ModelDown | End::Truncated | End::Filtered | End::Refused | End::NoAnswer => {
-                    self.failure.unwrap_or_else(|| end.message())
-                }
+                End::ModelDown
+                | End::Truncated
+                | End::Filtered
+                | End::Refused
+                | End::NoAnswer
+                | End::LoopDetected => self.failure.unwrap_or_else(|| end.message()),
                 _ => end.message(),
             },
         };
@@ -798,6 +826,9 @@ impl Session {
             }
             if let Some(end) = self.handle_reply(message).await {
                 return end;
+            }
+            if self.loop_detected {
+                return End::LoopDetected;
             }
         }
     }
@@ -979,8 +1010,22 @@ impl Session {
             });
         }
         let start = self.trace.entries.len();
+        let cycle_fingerprint = tool_cycle_fingerprint(&calls, &results, &self.stage);
         self.record_tools(&calls, results).await;
         if self.trace.broken {
+            return;
+        }
+        self.tool_cycles.push_back(cycle_fingerprint);
+        while self.tool_cycles.len() > MAX_IDENTICAL_TOOL_CYCLES as usize * 8 {
+            self.tool_cycles.pop_front();
+        }
+        if repeated_tool_cycle(&self.tool_cycles) {
+            let message = format!(
+                "loop detected: tool-call cycle repeated {MAX_IDENTICAL_TOOL_CYCLES} times"
+            );
+            self.record(Entry::System(message.clone())).await;
+            self.fail(message);
+            self.loop_detected = true;
             return;
         }
         let next_stage = trace::stage(&self.trace.entries[start..], &self.stage, |name| {
@@ -1107,6 +1152,32 @@ impl Session {
             }
         }
     }
+}
+
+fn tool_cycle_fingerprint(calls: &[Call], results: &[ResultRecord], stage: &str) -> String {
+    let payload = serde_json::json!({
+        "stage": stage,
+        "calls": calls.iter().map(|call| (&call.name, &call.trace_args)).collect::<Vec<_>>(),
+        "results": results,
+    });
+    let bytes = serde_json::to_vec(&payload).expect("tool cycle is serializable");
+    let digest = ring::digest::digest(&ring::digest::SHA256, &bytes);
+    digest
+        .as_ref()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+fn repeated_tool_cycle(cycles: &VecDeque<String>) -> bool {
+    let len = cycles.len();
+    (1..=len / MAX_IDENTICAL_TOOL_CYCLES as usize).any(|period| {
+        (0..period).all(|offset| {
+            let expected = &cycles[len - period + offset];
+            (1..MAX_IDENTICAL_TOOL_CYCLES as usize)
+                .all(|repeat| cycles[len - period * repeat + offset] == *expected)
+        })
+    })
 }
 
 enum ModelNote<'a> {
@@ -1664,7 +1735,7 @@ mod behavior_tests {
         ))
         .await;
         fixture.write("manifest.yaml", &format!(
-                "model: {{url: {}}}\nskills:\n  - name: review\n    instr: !read review.md\nbudget: {{turns: 1}}\n",
+                "model: {{url: {}}}\nskills:\n  - name: review\n    instr: !file review.md\nbudget: {{turns: 1}}\n",
                 endpoint.trim_end_matches("/chat/completions")
             ))?;
         fixture.write(
@@ -1887,6 +1958,51 @@ mod behavior_tests {
     }
 
     #[tokio::test]
+    async fn repeated_identical_tool_cycles_are_detected_but_changed_results_reset_the_window() {
+        let mut session = session().await;
+        let calls = vec![Call::parse(call("unknown"))];
+        let repeated = vec![ResultRecord::Structured {
+            name: "unknown".into(),
+            ok: false,
+            output: "unknown call: unknown".into(),
+        }];
+        let fingerprint = tool_cycle_fingerprint(&calls, &repeated, "a");
+        let mut cycles = VecDeque::new();
+        cycles.extend([fingerprint.clone(), fingerprint.clone()]);
+        assert!(!repeated_tool_cycle(&cycles));
+        cycles.push_back(fingerprint);
+        assert!(repeated_tool_cycle(&cycles));
+
+        let changed = vec![ResultRecord::Structured {
+            name: "unknown".into(),
+            ok: false,
+            output: "changed external state".into(),
+        }];
+        assert_ne!(
+            tool_cycle_fingerprint(&calls, &repeated, "a"),
+            tool_cycle_fingerprint(&calls, &changed, "a")
+        );
+        session.tool_cycles.extend([
+            tool_cycle_fingerprint(&calls, &repeated, "a"),
+            tool_cycle_fingerprint(&calls, &changed, "a"),
+            tool_cycle_fingerprint(&calls, &repeated, "a"),
+        ]);
+        assert!(!repeated_tool_cycle(&session.tool_cycles));
+        session.tool_cycles.clear();
+
+        for _ in 0..(MAX_IDENTICAL_TOOL_CYCLES - 1) {
+            session.run_calls(vec![Call::parse(call("unknown"))]).await;
+            assert!(!session.loop_detected);
+        }
+        session.run_calls(vec![Call::parse(call("unknown"))]).await;
+        assert!(session.loop_detected);
+        assert!(matches!(
+            session.trace.entries.last(),
+            Some(Entry::System(message)) if message.starts_with("loop detected:")
+        ));
+    }
+
+    #[tokio::test]
     async fn finish_ignores_other_calls_and_transfer_only_occurs_once() {
         let mut s = session().await;
         assert!(matches!(
@@ -1949,7 +2065,7 @@ mod behavior_tests {
         let dir = ManifestFixture::new()?;
         let manifest = concat!(
             "model: {url: 'http://localhost/v1'}\nparams: !include params.yaml\n",
-            "prompts: [{name: base, text: !read 'base prompt.yaml'}]\n"
+            "prompts: [{name: base, text: !file 'base prompt.yaml'}]\n"
         );
         let path = dir.0.join("manifest.yaml");
         dir.write("manifest.yaml", manifest)?;
@@ -1959,7 +2075,23 @@ mod behavior_tests {
             "first: [literal text\n!include not-read.txt\n",
         )?;
         dir.write("params.yaml", "max_tokens: 32\n")?;
+        dir.write(
+            "literal.txt",
+            "not: parsed YAML\n!include missing.yaml\n[unterminated",
+        )?;
         let first = crate::harness::compile(&path)?;
+        let literal_manifest = dir.0.join("literal.yaml");
+        dir.write(
+            "literal.yaml",
+            "model: {url: 'http://localhost/v1'}\nprompts: [{name: base, text: !file literal.txt}]\n",
+        )?;
+        let literal = crate::harness::compile(&literal_manifest)?;
+        assert!(
+            literal.stages["default"]
+                .system
+                .contains("!include missing.yaml")
+        );
+        assert!(literal.stages["default"].system.contains("[unterminated"));
         assert!(
             first.stages["default"]
                 .system
@@ -1990,7 +2122,7 @@ mod behavior_tests {
         outside.write("outside.txt", "outside")?;
         let assert_rejected = |spec: &str, expected: &str| -> anyhow::Result<()> {
             let path = crate::yaml::quote(spec);
-            for reference in [format!("text: !read {path}"), format!("path: {path}")] {
+            for reference in [format!("text: !file {path}"), format!("path: {path}")] {
                 dir.write(
                         "manifest.yaml",
                         &format!("model: {{url: 'http://localhost/v1'}}\nprompts: [{{name: base, {reference}}}]\n"),
@@ -2021,7 +2153,7 @@ mod behavior_tests {
             std::os::unix::fs::symlink(outside.0.join("outside.txt"), dir.0.join("escape.txt"))?;
             assert_rejected("escape.txt", "outside the root")?;
         }
-        for record in ["- user: !read outside.txt\n", "- user: !unknown text\n"] {
+        for record in ["- user: !file outside.txt\n", "- user: !unknown text\n"] {
             assert!(crate::trace::parse_records(record).is_err());
             dir.write("history.yaml", record)?;
             dir.write(
@@ -2139,7 +2271,7 @@ mod behavior_tests {
         let write = |path: &str, text: &str| dir.write(path, text);
         std::fs::create_dir(dir.0.join("nested"))?;
         write("nested/prompt.md", "# Imported prompt\n")?;
-        write("nested/prompt.yaml", "text: !read prompt.md\n")?;
+        write("nested/prompt.yaml", "text: !file prompt.md\n")?;
         write("params.yaml", "max_tokens: 32\nseed: -7\n")?;
         write(
             "args.yaml",
@@ -2205,7 +2337,7 @@ mod behavior_tests {
             write(
                 "manifest.yaml",
                 &format!(
-                    "model: {{url: {url}}}\nparams: !include params.yaml\nprompts:\n  - {{name: base, text: !read nested/prompt.md}}\nmessages:\n  - {{name: demo, {source}}}\nskills:\n  - {{name: inspect, instr: !read skill.md}}\ncmds:\n  - {{name: print, run: 'printf {{label}} {{count}}', schema: !include args.yaml}}\nstages:\n  - name: z_first\n    desc: First.\n    prompt: [base]\n    calls: [print]\n    skills: [inspect]\n    history: {{use: {history}, mode: {mode}}}\n  - {{name: a_second, desc: Second.}}\n"
+                    "model: {{url: {url}}}\nparams: !include params.yaml\nprompts:\n  - {{name: base, text: !file nested/prompt.md}}\nmessages:\n  - {{name: demo, {source}}}\nskills:\n  - {{name: inspect, instr: !file skill.md}}\ncmds:\n  - {{name: print, run: 'printf {{label}} {{count}}', schema: !include args.yaml}}\nstages:\n  - name: z_first\n    desc: First.\n    prompt: [base]\n    calls: [print]\n    skills: [inspect]\n    history: {{use: {history}, mode: {mode}}}\n  - {{name: a_second, desc: Second.}}\n"
                 ),
             )?;
             let mut s = session().await;

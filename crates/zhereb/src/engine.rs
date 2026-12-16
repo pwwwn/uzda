@@ -36,6 +36,19 @@ struct Artifact {
     digest: String,
 }
 
+fn uzda_executable() -> PathBuf {
+    if let Some(bin) = std::env::var_os("UZDA_BIN").filter(|path| !path.is_empty()) {
+        return PathBuf::from(bin);
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        let sibling = exe.with_file_name(format!("uzda{}", std::env::consts::EXE_SUFFIX));
+        if sibling.is_file() {
+            return sibling;
+        }
+    }
+    PathBuf::from("uzda")
+}
+
 fn state_dir() -> std::io::Result<PathBuf> {
     if let Some(path) = std::env::var_os("UZDA_STATE_DIR") {
         return Ok(PathBuf::from(path));
@@ -50,7 +63,22 @@ fn state_dir() -> std::io::Result<PathBuf> {
 }
 
 pub fn build(manifest: &Manifest, root: &Path, manifest_path: &Path) -> Result<()> {
-    let state_root = state_dir()?;
+    build_inner(
+        manifest,
+        root,
+        manifest_path,
+        &uzda_executable(),
+        &state_dir()?,
+    )
+}
+
+fn build_inner(
+    manifest: &Manifest,
+    root: &Path,
+    manifest_path: &Path,
+    uzda: &Path,
+    state_root: &Path,
+) -> Result<()> {
     let state = state_root.join("zhereb");
     let store = state_root.join("store");
     let manifest_identity = canonical_identity(manifest_path)?;
@@ -95,7 +123,11 @@ pub fn build(manifest: &Manifest, root: &Path, manifest_path: &Path) -> Result<(
 
     for name in crate::manifest::topological(manifest)? {
         let stage = manifest.stages.iter().find(|s| s.name == name).unwrap();
-        let key = derivation_key(stage, &artifacts, &sources, root)?;
+        let smith = stage
+            .smith
+            .as_ref()
+            .and_then(|name| manifest.smiths.iter().find(|smith| smith.name == *name));
+        let key = derivation_key(stage, smith, &artifacts, &sources, root, uzda)?;
         let cached = lock
             .nodes
             .get(&name)
@@ -111,15 +143,17 @@ pub fn build(manifest: &Manifest, root: &Path, manifest_path: &Path) -> Result<(
             }
             let out = sandbox.join("out");
             fs::create_dir_all(&out)?;
-            let produced_digest = match execute_stage(stage, &artifacts, &sources, &out, root)
-                .and_then(|_| {
-                    let digest = digest_path(&out)?;
-                    if digest == "blake3:" {
-                        bail!("stage {} produced an empty artifact", name);
-                    }
-                    publish(&out, &store, &digest)?;
-                    Ok(digest)
-                }) {
+            let produced_digest = match execute_stage(
+                stage, smith, &artifacts, &sources, &out, root, uzda,
+            )
+            .and_then(|_| {
+                let digest = digest_path(&out)?;
+                if digest == "blake3:" {
+                    bail!("stage {} produced an empty artifact", name);
+                }
+                publish(&out, &store, &digest)?;
+                Ok(digest)
+            }) {
                 Ok(digest) => digest,
                 Err(error) => {
                     let _ = fs::remove_dir_all(&sandbox);
@@ -179,9 +213,11 @@ pub fn build(manifest: &Manifest, root: &Path, manifest_path: &Path) -> Result<(
 
 fn derivation_key(
     stage: &Stage,
+    smith: Option<&crate::manifest::Smith>,
     artifacts: &BTreeMap<String, Artifact>,
     sources: &BTreeMap<String, PathBuf>,
     root: &Path,
+    uzda: &Path,
 ) -> Result<String> {
     let mut h = Hasher::new();
     h.update(stage.name.as_bytes());
@@ -202,6 +238,18 @@ fn derivation_key(
             }
         }
     }
+    if let Some(smith) = smith {
+        h.update(serde_json::to_string(smith)?.as_bytes());
+        let harness = root.join(&smith.harness);
+        h.update(digest_path(&harness)?.as_bytes());
+        if let Some(parent) = harness.parent() {
+            h.update(digest_path(parent)?.as_bytes());
+        }
+        h.update(uzda.as_os_str().to_string_lossy().as_bytes());
+        if uzda.is_file() {
+            h.update(digest_path(uzda)?.as_bytes());
+        }
+    }
     for input in &stage.from {
         if let Some(path) = sources.get(input) {
             h.update(path.to_string_lossy().as_bytes());
@@ -212,11 +260,28 @@ fn derivation_key(
 
 fn execute_stage(
     stage: &Stage,
+    smith: Option<&crate::manifest::Smith>,
     artifacts: &BTreeMap<String, Artifact>,
     sources: &BTreeMap<String, PathBuf>,
     out: &Path,
     root: &Path,
+    uzda: &Path,
 ) -> Result<()> {
+    if let Some(smith) = smith {
+        let input = stage.from.first().context("smith stage has no input")?;
+        let path = artifacts
+            .get(input)
+            .map(|artifact| artifact.path.clone())
+            .or_else(|| sources.get(input).cloned())
+            .with_context(|| format!("missing input {input}"))?;
+        let rows = input_files(&path)?
+            .into_iter()
+            .map(|source| read_records(&source))
+            .collect::<Result<Vec<_>>>()?
+            .into_iter()
+            .flatten();
+        return crate::smith::run(rows, smith, root, out, uzda);
+    }
     if let Some(command) = &stage.exec {
         let mut command = command.replace("{out}", &out.to_string_lossy());
         for input in &stage.from {
@@ -838,6 +903,111 @@ mod tests {
                 .lines()
                 .count(),
             1
+        );
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn smith_stage_runs_command_and_reuses_cached_provenance_artifact() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let root = temp_root();
+        let state = root.join("state");
+        let output = root.join("training");
+        fs::write(
+            root.join("rows.jsonl"),
+            "{\"prompt\":\"one\"}\n{\"prompt\":\"two\"}\n",
+        )
+        .unwrap();
+        fs::create_dir(root.join("config")).unwrap();
+        fs::write(root.join("config/harness.yaml"), "prompt: transform\n").unwrap();
+        let uzda = root.join("mock-uzda");
+        fs::write(
+            &uzda,
+            r#"#!/bin/sh
+[ "$1" = run ] || exit 90
+cat >> "$PWD/received.jsonl"
+printf '\n' >> "$PWD/received.jsonl"
+echo call >> "$PWD/calls"
+mkdir -p "$UZDA_TRACE_DIR"
+printf '%s\n' '- user: transform' > "$UZDA_TRACE_DIR/test-run.yaml"
+printf '%s\n' '{"ok":true,"answer":"{\"text\":\"done\"}","trace_id":"test-run"}'
+"#,
+        )
+        .unwrap();
+        fs::set_permissions(&uzda, fs::Permissions::from_mode(0o755)).unwrap();
+
+        let yaml = r#"
+src:
+  - name: rows
+    path: rows.jsonl
+smiths:
+  - name: test-smith
+    harness: config/harness.yaml
+    schema:
+      type: object
+      properties:
+        text: {type: string}
+      required: [text]
+      additionalProperties: false
+stages:
+  - name: training
+    from: [rows]
+    smith: test-smith
+    to: training
+"#;
+        let manifest: Manifest = from_str(yaml).unwrap();
+        let manifest_path = root.join("manifest.yaml");
+        fs::write(&manifest_path, yaml).unwrap();
+        build_inner(&manifest, &root, &manifest_path, &uzda, &state).unwrap();
+
+        let rows = fs::read_to_string(output.join("data.jsonl")).unwrap();
+        assert_eq!(rows.lines().count(), 2);
+        assert!(rows.lines().all(|line| line == r#"{"text":"done"}"#));
+        assert_eq!(
+            fs::read_to_string(output.join("provenance.jsonl"))
+                .unwrap()
+                .lines()
+                .count(),
+            2
+        );
+        assert_eq!(
+            fs::read_to_string(root.join("calls"))
+                .unwrap()
+                .lines()
+                .count(),
+            2
+        );
+        let requests = fs::read_to_string(root.join("received.jsonl")).unwrap();
+        let request: Value = serde_json::from_str(requests.lines().next().unwrap()).unwrap();
+        assert_eq!(request["input"]["prompt"], "one");
+        assert_eq!(
+            request["output_schema"]["properties"]["text"]["type"],
+            "string"
+        );
+
+        build_inner(&manifest, &root, &manifest_path, &uzda, &state).unwrap();
+        assert_eq!(
+            fs::read_to_string(root.join("calls"))
+                .unwrap()
+                .lines()
+                .count(),
+            2
+        );
+
+        fs::write(
+            root.join("config/harness.yaml"),
+            "prompt: revised transform\n",
+        )
+        .unwrap();
+        build_inner(&manifest, &root, &manifest_path, &uzda, &state).unwrap();
+        assert_eq!(
+            fs::read_to_string(root.join("calls"))
+                .unwrap()
+                .lines()
+                .count(),
+            4
         );
         let _ = fs::remove_dir_all(root);
     }

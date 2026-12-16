@@ -1,0 +1,34 @@
+src:
+  - name: traces
+    path: ../traces/search-runs.yaml
+
+smiths:
+  - name: trace-to-example
+    harness: ../harnesses/training-example.yaml
+    timeout: 120
+    schema:
+      type: object
+      properties:
+        messages:
+          type: array
+          items:
+            type: object
+            properties:
+              role: {type: string}
+              content: {type: string}
+            required: [role, content]
+            additionalProperties: false
+        task:
+          type: string
+      required: [messages, task]
+      additionalProperties: false
+
+stages:
+  - name: successful
+    from: [traces]
+    filter: {code: 0}
+
+  - name: training-examples
+    from: [successful]
+    smith: trace-to-example
+    to: ../../../.uzda/exports/search-training-examples

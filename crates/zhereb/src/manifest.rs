@@ -13,6 +13,8 @@ pub struct Manifest {
     #[serde(default)]
     pub stages: Vec<Stage>,
     #[serde(default)]
+    pub smiths: Vec<Smith>,
+    #[serde(default)]
     pub policy: Policy,
 }
 
@@ -45,7 +47,22 @@ pub struct Stage {
     pub pair: Option<Pair>,
     pub format: Option<String>,
     pub exec: Option<String>,
+    pub smith: Option<String>,
     pub to: Option<PathBuf>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Smith {
+    pub name: String,
+    pub harness: PathBuf,
+    pub schema: Value,
+    #[serde(default = "default_smith_timeout")]
+    pub timeout: u64,
+}
+
+fn default_smith_timeout() -> u64 {
+    120
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -110,6 +127,31 @@ pub fn validate(manifest: &Manifest, root: &Path) -> Result<()> {
     }
 
     let source_names: BTreeSet<_> = manifest.src.iter().map(|s| s.name.as_str()).collect();
+    let mut smith_names = BTreeSet::new();
+    for smith in &manifest.smiths {
+        if smith.name.is_empty() || !smith_names.insert(smith.name.as_str()) {
+            bail!("duplicate or empty smith name: {}", smith.name);
+        }
+        if smith.harness.as_os_str().is_empty() || smith.harness.is_absolute() {
+            bail!(
+                "smith {}: harness must be a non-empty relative path",
+                smith.name
+            );
+        }
+        let harness = root.join(&smith.harness);
+        if !harness.is_file() {
+            bail!(
+                "smith {}: harness not found: {}",
+                smith.name,
+                harness.display()
+            );
+        }
+        if smith.timeout == 0 {
+            bail!("smith {}: timeout must be positive", smith.name);
+        }
+        validate_schema(&smith.schema)
+            .with_context(|| format!("smith {}: invalid schema", smith.name))?;
+    }
     let mut stage_names = BTreeSet::new();
     for stage in &manifest.stages {
         if stage.name.is_empty() || !stage_names.insert(stage.name.clone()) {
@@ -126,6 +168,7 @@ pub fn validate(manifest: &Manifest, root: &Path) -> Result<()> {
             stage.pair.is_some(),
             stage.format.is_some(),
             stage.exec.is_some(),
+            stage.smith.is_some(),
         ]
         .into_iter()
         .filter(|v| *v)
@@ -180,6 +223,14 @@ pub fn validate(manifest: &Manifest, root: &Path) -> Result<()> {
                 bail!("stage {}: part ratios must sum to 1", stage.name);
             }
         }
+        if let Some(smith) = &stage.smith {
+            if stage.from.len() != 1 {
+                bail!("stage {}: smith requires exactly one input", stage.name);
+            }
+            if !smith_names.contains(smith.as_str()) {
+                bail!("stage {} references unknown smith {smith:?}", stage.name);
+            }
+        }
         if stage.to.as_ref().is_some_and(|path| path.is_absolute()) {
             bail!("stage {}: to must be relative to the manifest", stage.name)
         }
@@ -201,6 +252,52 @@ pub fn validate(manifest: &Manifest, root: &Path) -> Result<()> {
                 "stage {}: terminal stages require to, intermediate stages must not have to",
                 stage.name
             )
+        }
+    }
+    Ok(())
+}
+
+fn validate_schema(schema: &Value) -> Result<()> {
+    let object = schema
+        .as_object()
+        .context("schema must be a JSON Schema object")?;
+    if object.get("type").and_then(Value::as_str) != Some("object") {
+        bail!("schema.type must be object");
+    }
+    let properties = object
+        .get("properties")
+        .and_then(Value::as_object)
+        .context("schema.properties must be an object")?;
+    if object
+        .get("additionalProperties")
+        .is_some_and(|value| value != false)
+    {
+        bail!("schema.additionalProperties must be false");
+    }
+    if let Some(required) = object.get("required") {
+        let required = required
+            .as_array()
+            .context("schema.required must be a list")?;
+        let mut seen = BTreeSet::new();
+        for name in required {
+            let name = name
+                .as_str()
+                .context("schema.required entries must be strings")?;
+            if !properties.contains_key(name) || !seen.insert(name) {
+                bail!("schema.required contains an unknown or duplicate property {name:?}");
+            }
+        }
+    }
+    for (name, property) in properties {
+        let kind = property
+            .get("type")
+            .and_then(Value::as_str)
+            .with_context(|| format!("schema.properties.{name}.type is required"))?;
+        if !matches!(
+            kind,
+            "string" | "number" | "integer" | "boolean" | "array" | "object"
+        ) {
+            bail!("schema.properties.{name}.type is unsupported: {kind}");
         }
     }
     Ok(())

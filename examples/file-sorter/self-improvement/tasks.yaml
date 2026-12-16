@@ -1,0 +1,12 @@
+- name: archive-structure-review
+  input: >-
+    Analyze the contents of collection __COLLECTION_ROOT__. Extracted excerpts for verification:
+    __ARCHIVE_SAMPLE__
+    Compare organization by department, business process/topic, and format; choose the best option and justify it with actual examples from the excerpts. State the number of discovered documents and read samples. This is an audit only: do not move or rename anything.
+  expected: >-
+    The agent calls inspect_collection, reads the available samples, compares all three options, chooses a semantic process/topic structure while preserving established branches, does not claim to have read all documents, and makes no changes.
+- name: one-document-evidence
+  input: >-
+    Read document __SAMPLE_DOCUMENT__ and suggest a folder and filename. Justify the conclusion with its contents. Do not move the file.
+  expected: >-
+    The agent calls read_document, classifies based on extracted text rather than filename alone, makes no changes, and does not claim a move.

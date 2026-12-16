@@ -1,0 +1,18 @@
+datasets:
+  - name: search
+    path: ../tasks.yaml
+
+metrics:
+  - name: exact
+    calc: exact_normal
+    field: expected
+
+traces:
+  - name: recorded
+    path: records.yaml
+
+stages:
+  - stage: replay
+    metrics: [exact]
+    by: exact
+    keep: 1

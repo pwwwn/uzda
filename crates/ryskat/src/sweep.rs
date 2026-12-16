@@ -21,8 +21,22 @@ pub(super) fn candidate_count(sweeps: &[Sweep], bases: usize) -> Result<usize> {
 }
 
 pub(super) fn expand(name: &str, harness: Value, sweeps: &[Sweep]) -> Result<Vec<Candidate>> {
+    let count = candidate_count(sweeps, 1)?;
+    expand_ordinals(name, harness, sweeps, &(0..count).collect::<Vec<_>>())
+}
+
+pub(super) fn expand_ordinals(
+    name: &str,
+    harness: Value,
+    sweeps: &[Sweep],
+    ordinals: &[usize],
+) -> Result<Vec<Candidate>> {
     ensure!(valid_name(name), "invalid harness name {name:?}");
     let (dimensions, count) = dimensions(sweeps, 1)?;
+    ensure!(
+        ordinals.iter().all(|&ordinal| ordinal < count),
+        "sweep candidate index out of range"
+    );
     if sweeps.is_empty() {
         return Ok(vec![Candidate {
             id: name.to_owned(),
@@ -65,9 +79,9 @@ pub(super) fn expand(name: &str, harness: Value, sweeps: &[Sweep]) -> Result<Vec
 
     let mut candidates = Vec::new();
     candidates
-        .try_reserve_exact(count)
+        .try_reserve_exact(ordinals.len())
         .context("reserve sweep candidates")?;
-    for ordinal in 0..count {
+    for &ordinal in ordinals {
         let mut harness = harness.clone();
         let mut values = BTreeMap::new();
         let mut sweep_labels = BTreeMap::new();

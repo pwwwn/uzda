@@ -56,6 +56,8 @@ pub const MAX_ERRORS: u32 = 3;
 pub const BACKOFF_MS: u64 = 400;
 /// Consecutive empty replies before answering with no_answer. Bounds empty loops.
 pub const MAX_STALLS: u32 = 2;
+/// Identical consecutive tool-call/result cycles before stopping a stuck agent.
+pub const MAX_IDENTICAL_TOOL_CYCLES: u32 = 3;
 /// Characters of a finish reason kept in the trace. Keeps the note short.
 pub const REASON: usize = 200;
 /// Traces returned by the listing endpoint. Bounds the response and scan cost.

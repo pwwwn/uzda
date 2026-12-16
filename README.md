@@ -23,7 +23,7 @@ target/debug/ryskat validate examples/intelligent-search/arena.yaml
 target/debug/ryskat run examples/intelligent-search/arena.yaml
 ```
 
-The [chat example](examples/chat/harness.yaml) makes a single request. The [Intelligent Search example](examples/intelligent-search/README.md) shows how Ryskat compares harness variants and how to replay saved answers or build a benchmark from passing results. Ryskat writes each candidate's metric row as it completes, then applies stage gates and ranking. Redirected stdout contains append-only YAML tables; `best.yaml` and `report.md` in the run directory hold structured results. See [Traces and observability](#traces-and-observability) for where the underlying traces live and what they contain.
+The [chat example](examples/chat/harness.yaml) makes a single request. The [Mood example](examples/mood/README.md) demonstrates a conversational companion with context-sensitive, overlapping moods that replies in the user's language. The [Intelligent Search example](examples/intelligent-search/README.md) shows how Ryskat compares harness variants, replays saved traces, and how Zhereb builds a benchmark or training data from trace results. Ryskat writes each candidate's metric row as it completes, then applies stage gates and ranking. Redirected stdout contains append-only YAML tables; `best.yaml` and `report.md` in the run directory hold structured results. See [Traces and observability](#traces-and-observability) for where the underlying traces live and what they contain.
 
 ### Terminal pipelines
 
@@ -153,7 +153,7 @@ models:
     params: {reasoning: false}
 
 prompts:
-  base: !read prompts/base.md
+  base: !file prompts/base.md
 
 messages:
   demo:
@@ -187,15 +187,15 @@ provider URL is top-level, while `models.<profile>.id` is the provider model
 identifier. Each model profile can carry generation `params`, and a stage can
 select a profile and override those parameters.
 
-Use `!read` when a field needs the entire contents of a UTF-8 file as text:
+Use `!file` when a field needs the entire contents of a UTF-8 file as text:
 
 ```yaml
 prompts:
   - name: base
-    text: !read "prompts/base prompt.md"
+    text: !file "prompts/base prompt.md"
 skills:
   - name: review
-    instr: !read skills/review.md
+    instr: !file skills/review.md
 ```
 
 Use `!include` when the referenced file contains YAML data. It inserts the
@@ -208,7 +208,7 @@ params: !include settings/generation.yaml
 cmds:
   - name: read
     run: cat
-    schema: !include schemas/read.json
+    schema: !include schemas/read.yaml
 ```
 
 Both tags require a relative path under the manifest directory; paths from
@@ -230,7 +230,7 @@ If `stages` is omitted, Uzda creates a default stage containing the configured p
 
 | Section | Purpose |
 | --- | --- |
-| `url` / `models` | Provider base URL plus named model profiles. Profiles contain provider `id` and optional generation `params`, including `reasoning`. Requests default to `temperature: 0.0`; `top_p`, `seed`, and `max_tokens` are only sent if set. `reasoning` maps to the provider-specific `enable_thinking` field. |
+| `url` / `models` | Provider base URL plus named model profiles. Profiles contain provider `id` and optional generation `params`, including `reasoning` and `frequency_penalty` (`-2.0..=2.0`). Requests default to `temperature: 0.0`; `top_p`, `seed`, `frequency_penalty`, and `max_tokens` are only sent if set. `reasoning` maps to the provider-specific `enable_thinking` field. |
 | `prompts` | Named instruction files; `pin` is the supported policy. |
 | `cmds` | `run` with `{parameter}` placeholders, optional `desc`, `timeout` (30 seconds by default), standard JSON `schema`, `shell` (default false), and Unix `uid`/`gid` overrides. |
 | `skills` | Required `instr` path and optional `desc`; exposed as tool calls in selected stages. |
@@ -238,7 +238,7 @@ If `stages` is omitted, Uzda creates a default stage containing the configured p
 | `messages` / `history` | Named history files and stage history selection. |
 | `budget` | Maximum model turns (default 30) and optional session time in seconds (unset by default). |
 
-Command schemas are separate standard JSON Schema YAML files. Execution templates belong to `cmds[].run`; `{parameter}` placeholders are replaced after model arguments are validated. Without a schema, a command accepts one terminal-like argument string. `shell: true` enables shell interpretation and cannot be combined with a schema.
+Command schemas are separate, pretty-printed YAML files using the JSON Schema vocabulary. Execution templates belong to `cmds[].run`; `{parameter}` placeholders are replaced after model arguments are validated. Without a schema, a command accepts one terminal-like argument string. `shell: true` enables shell interpretation and cannot be combined with a schema.
 
 A successful skill call records the activation, not the instruction text.
 When the runtime or HTTP dump builds a planning request, it reads the current

@@ -73,7 +73,7 @@ pub fn request_body_with_params(
         "model": id,
         "tools": schemas,
         "tool_choice": if schemas.is_empty() { "none" } else { "auto" },
-        "stream": true,
+        "stream": params.stream.unwrap_or(true),
         "temperature": params.temperature.unwrap_or(0.0)
     });
     body["messages"] = Value::Array(messages);
@@ -82,6 +82,9 @@ pub fn request_body_with_params(
     }
     if let Some(top_p) = params.top_p {
         body["top_p"] = json!(top_p);
+    }
+    if let Some(frequency_penalty) = params.frequency_penalty {
+        body["frequency_penalty"] = json!(frequency_penalty);
     }
     if let Some(max_tokens) = params.max_tokens {
         body["max_tokens"] = json!(max_tokens);
@@ -142,6 +145,80 @@ pub async fn call_model(
                 Ok(Err(error)) => format!("{status}: could not read error body: {error}"),
                 _ => status.to_string(),
             }
+        });
+    }
+    if !h.params.stream.unwrap_or(true) {
+        let mut bytes = Vec::new();
+        while let Some(chunk) = resp.chunk().await.map_err(|e| e.to_string())? {
+            if chunk.len() > MAX_RESPONSE.saturating_sub(bytes.len()) {
+                return Err("model response exceeds limit".into());
+            }
+            bytes.extend_from_slice(&chunk);
+        }
+        let response: Value =
+            serde_json::from_slice(&bytes).map_err(|e| format!("model response: {e}"))?;
+        let choice = response
+            .get("choices")
+            .and_then(Value::as_array)
+            .and_then(|choices| choices.first())
+            .ok_or("model response has no choices")?;
+        let message = choice
+            .get("message")
+            .ok_or("model response has no message")?;
+        let content = message
+            .get("content")
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+        let reasoning = ["reasoning_content", "reasoning", "thinking"]
+            .iter()
+            .find_map(|key| message.get(key).and_then(Value::as_str))
+            .unwrap_or_default()
+            .to_owned();
+        let refusal = message
+            .get("refusal")
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+        let mut tool_calls = Vec::new();
+        if let Some(calls) = message.get("tool_calls").and_then(Value::as_array) {
+            if calls.len() > crate::budget::MAX_CALLS {
+                return Err("too many tool calls".into());
+            }
+            for call in calls {
+                let function = call.get("function").ok_or("tool call missing function")?;
+                tool_calls.push(ToolCall {
+                    function: Function {
+                        name: function
+                            .get("name")
+                            .and_then(Value::as_str)
+                            .ok_or("tool call missing name")?
+                            .to_owned(),
+                        arguments: function
+                            .get("arguments")
+                            .and_then(Value::as_str)
+                            .unwrap_or_default()
+                            .to_owned(),
+                    },
+                });
+            }
+        }
+        let finish_reason = choice
+            .get("finish_reason")
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+        if let Some(tx) = on_delta {
+            tx.send(ModelDelta {
+                content: content.clone().unwrap_or_default(),
+                reasoning: reasoning.clone(),
+            })
+            .await
+            .map_err(|_| "trace writer closed")?;
+        }
+        return Ok(Message {
+            content,
+            tool_calls,
+            reasoning,
+            finish_reason,
+            refusal,
         });
     }
     let mut pending = Vec::new();
@@ -411,8 +488,10 @@ mod params_tests {
         let _ = call_model(&client, &h, request, None).await.unwrap();
         let body = captured.await.unwrap();
         assert_eq!(body["temperature"].as_f64(), Some(0.0));
+        assert_eq!(body["stream"].as_bool(), Some(true));
         assert!(body.get("seed").is_none());
         assert!(body.get("top_p").is_none());
+        assert!(body.get("frequency_penalty").is_none());
         assert!(body.get("max_tokens").is_none());
         assert!(body.get("enable_thinking").is_none());
     }
@@ -458,6 +537,56 @@ mod params_tests {
     }
 
     #[tokio::test]
+    async fn non_streaming_response_parses_tool_calls() {
+        use axum::{Json, Router, routing::post};
+        crate::install_ring_provider();
+        let app = Router::new().route(
+            "/",
+            post(|Json(request): Json<Value>| async move {
+                assert_eq!(request["stream"], false);
+                Json(json!({
+                    "choices": [{
+                        "message": {
+                            "content": "I will inspect this document.",
+                            "tool_calls": [{
+                                "function": {
+                                    "name": "read_document",
+                                    "arguments": r#"{"path":"sample.docx"}"#
+                                }
+                            }]
+                        },
+                        "finish_reason": "tool_calls"
+                    }]
+                }))
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = format!("http://{}/", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move { axum::serve(listener, app).await });
+        let h = harness(
+            endpoint,
+            ModelParams {
+                stream: Some(false),
+                ..ModelParams::default()
+            },
+        );
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let (tx, mut rx) = mpsc::channel(1);
+        let request = serde_json::to_vec(&request_body(&h, vec![], &[])).unwrap();
+        let result = call_model(&client, &h, request, Some(tx)).await.unwrap();
+        let emitted = rx.recv().await.unwrap();
+        server.abort();
+        assert_eq!(emitted.content, "I will inspect this document.");
+        assert_eq!(result.tool_calls.len(), 1);
+        assert_eq!(result.tool_calls[0].function.name, "read_document");
+        assert_eq!(
+            result.tool_calls[0].function.arguments,
+            r#"{"path":"sample.docx"}"#
+        );
+        assert_eq!(result.finish_reason.as_deref(), Some("tool_calls"));
+    }
+
+    #[tokio::test]
     async fn explicit_params_are_forwarded() {
         crate::install_ring_provider();
         let (endpoint, captured) = crate::netmock::mock_model("data: [DONE]\n\n").await;
@@ -467,8 +596,10 @@ mod params_tests {
                 temperature: Some(0.7),
                 seed: Some(42),
                 top_p: Some(0.9),
+                frequency_penalty: Some(0.4),
                 max_tokens: Some(256),
                 reasoning: None,
+                stream: Some(true),
             },
         );
         let client = reqwest::Client::new();
@@ -478,6 +609,8 @@ mod params_tests {
         assert_eq!(body["temperature"].as_f64(), Some(0.7));
         assert_eq!(body["seed"].as_i64(), Some(42));
         assert_eq!(body["top_p"].as_f64(), Some(0.9));
+        assert_eq!(body["frequency_penalty"].as_f64(), Some(0.4));
         assert_eq!(body["max_tokens"].as_u64(), Some(256));
+        assert_eq!(body["stream"].as_bool(), Some(true));
     }
 }

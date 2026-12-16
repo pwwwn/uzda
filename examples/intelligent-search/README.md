@@ -26,11 +26,11 @@ Runs are stored under `ryskat/runs/` in the shared state root (`UZDA_STATE_DIR`,
 
 ## Replay saved traces without launching an agent
 
-[`../trace-replay/arena.yaml`](../trace-replay/arena.yaml) is a standalone replay arena. It declares datasets, metrics, trace candidate files, and a selection stage; all candidates are evaluated unless a sampling policy is configured. Each trace file contains one record per dataset task, with `task`, optional `dataset` (omitted when the arena has one dataset), and the saved `conversation`. Ryskat takes the last assistant message as the answer and calculates the declared metrics without invoking Uzda or a model provider.
+[`trace-replay/arena.yaml`](trace-replay/arena.yaml) evaluates the checked-in [`trace-replay/records.yaml`](trace-replay/records.yaml) without launching an agent. A replay arena declares `traces`, a dataset, and metrics; each trace candidate points to records with `task`, optional `dataset` (omitted for a single-dataset arena), and `conversation`. Ryskat takes the last assistant message as the answer and evaluates it without invoking Uzda or a model provider.
 
 ```sh
-cargo run --bin ryskat -- validate examples/trace-replay/arena.yaml
-cargo run --bin ryskat -- run examples/trace-replay/arena.yaml
+cargo run --bin ryskat -- validate examples/intelligent-search/trace-replay/arena.yaml
+cargo run --bin ryskat -- run examples/intelligent-search/trace-replay/arena.yaml
 ```
 
 ## Build a benchmark from results
@@ -47,7 +47,7 @@ Pass the directory containing `report.md`. This step requires Python 3.9+ and Mi
 
 ## Train a small adapter through Zhereb
 
-The separate [`zhereb/training-manifest.yaml`](zhereb/training-manifest.yaml) demonstrates the complete path from the checked-in trace batch to an adapter artifact. Its two `exec` stages are the only way the transform and training scripts are invoked:
+The separate [`zhereb/training-manifest.yaml`](zhereb/training-manifest.yaml) demonstrates the complete path from the checked-in trace batch to an adapter artifact. Its two `exec` stages invoke the transform and training commands declared in the manifest. [`zhereb/smith-manifest.yaml`](zhereb/smith-manifest.yaml) shows the alternative LLM-assisted route: its smith receives each trace record and an output schema, then emits one validated training example. Unlike the deterministic script transform, this route invokes the configured model once per accepted input record.
 
 ```sh
 UZDA_STATE_DIR=/tmp/uzda-zhereb-state \

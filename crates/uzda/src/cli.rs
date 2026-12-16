@@ -9,6 +9,7 @@ pub enum Command {
         json: bool,
         verbose: bool,
         quiet: bool,
+        script: bool,
     },
     Chat {
         manifest: Option<PathBuf>,
@@ -60,6 +61,7 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Command, String>
     let mut json = false;
     let mut verbose = false;
     let mut quiet = false;
+    let mut script = false;
     let mut no_color = false;
     let mut text = false;
     let mut resume = None;
@@ -82,6 +84,13 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Command, String>
         }
         if !positional && (arg == "-q" || arg == "--quiet") {
             quiet = true;
+            continue;
+        }
+        if !positional && arg == "--script" {
+            if chat {
+                return Err("--script is only available for run".into());
+            }
+            script = true;
             continue;
         }
         if !positional && (arg == "-m" || arg == "--manifest") {
@@ -124,7 +133,7 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Command, String>
         query.push(arg);
     }
     if chat {
-        if json || query.len() > usize::from(manifest.is_none()) {
+        if json || script || query.len() > usize::from(manifest.is_none()) {
             return Err(
                 "usage: uzda chat [MANIFEST] [--resume TRACE_ID] [--text] [--no-color]".into(),
             );
@@ -161,6 +170,7 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Command, String>
         json,
         verbose,
         quiet,
+        script,
     })
 }
 
@@ -185,13 +195,18 @@ fn chat_and_run_parse_as_separate_commands() -> Result<(), String> {
         Command::Run { manifest: Some(path), query, .. }
             if path == std::path::Path::new("examples/chat/harness.yaml") && query == ["Hello"]
     ));
+    assert!(matches!(
+        parse(&["run", "--script", "examples/chat/harness.yaml"] )?,
+        Command::Run { manifest: Some(path), script: true, .. }
+            if path == std::path::Path::new("examples/chat/harness.yaml")
+    ));
     assert!(parse(&["chat", "--json"]).is_err());
     assert!(parse(&["run", "--no-color"]).is_err());
     Ok(())
 }
 
 pub fn help() -> String {
-    "Usage:\n  uzda run [MANIFEST] [--query TEXT]\n  uzda chat [MANIFEST] [--query TEXT] [--resume TRACE_ID] [--text] [--no-color]\n  uzda validate [MANIFEST]\n  uzda serve MANIFEST\n\nRun reads stdin when --query is omitted with piped input, or set to '-'.\nRun options:\n  -q, --quiet    Hide tool output; keep fatal errors\n  -v, --verbose  Also show stage, call and result events\n  -j, --json     Write the run summary as JSON\nChat options:\n  --no-color     Disable chat colors and Markdown styling\n  --text         Render the reply as plain text\n  --resume ID    Continue an existing trace\n\nHTTP dump: GET /dump/{trace_id}?at=N\nChat dump: !dump [PATH]\n".to_string()
+    "Usage:\n  uzda run [MANIFEST] [--query TEXT]\n  uzda chat [MANIFEST] [--query TEXT] [--resume TRACE_ID] [--text] [--no-color]\n  uzda validate [MANIFEST]\n  uzda serve MANIFEST\n\nRun reads stdin when --query is omitted with piped input, or set to '-'.\nRun options:\n  -q, --quiet    Hide tool output; keep fatal errors\n  -v, --verbose  Also show stage, call and result events\n  -j, --json     Write the run summary as JSON\n      --script   Read a JSON array of user turns from stdin and keep one session alive\nChat options:\n  --no-color     Disable chat colors and Markdown styling\n  --text         Render the reply as plain text\n  --resume ID    Continue an existing trace\n\nHTTP dump: GET /dump/{trace_id}?at=N\nChat dump: !dump [PATH]\n".to_string()
 }
 
 pub async fn terminal_turn(
@@ -2069,19 +2084,19 @@ pub mod chat {
         fn copy_keeps_selection_and_cut_updates_the_draft() -> io::Result<()> {
             let mut draft = Draft::default();
             let mut decoder = Decoder::default();
-            draft.insert("я");
+            draft.insert("é");
             decoder.feed(&mut draft, 1);
             assert_eq!(decoder.feed(&mut draft, 27), Key::None);
-            assert_eq!(decoder.feed(&mut draft, b'c'), Key::Copy("я".into()));
+            assert_eq!(decoder.feed(&mut draft, b'c'), Key::Copy("é".into()));
             assert_eq!(draft.selection(), Some(0..2));
-            assert_eq!(draft.text, "я");
+            assert_eq!(draft.text, "é");
             let mut out = Vec::new();
             copy_to_terminal(&draft.clipboard, &mut out)?;
-            assert_eq!(out, b"\x1b]52;c;0Y8=\x07");
-            assert_eq!(decoder.feed(&mut draft, 24), Key::Cut("я".into()));
+            assert_eq!(out, b"\x1b]52;c;w6k=\x07");
+            assert_eq!(decoder.feed(&mut draft, 24), Key::Cut("é".into()));
             assert!(draft.text.is_empty());
             decoder.feed(&mut draft, 25);
-            assert_eq!(draft.text, "я");
+            assert_eq!(draft.text, "é");
             Ok(())
         }
 
@@ -2089,10 +2104,10 @@ pub mod chat {
         fn editor_handles_utf8_backspace_and_arrow_keys() {
             let mut draft = Draft::default();
             let mut decoder = Decoder::default();
-            for byte in "aя界\x7f\x1b[Db".bytes() {
+            for byte in "aé界\x7f\x1b[Db".bytes() {
                 decoder.feed(&mut draft, byte);
             }
-            assert_eq!(draft.take(), "abя");
+            assert_eq!(draft.take(), "abé");
             assert!(draft.text.is_empty());
         }
 
@@ -2100,10 +2115,10 @@ pub mod chat {
         fn word_selection_and_replacement_use_utf8_boundaries() {
             let mut draft = Draft::default();
             let mut decoder = Decoder::default();
-            for byte in "one два three\x1b[1;5D\x1b[1;6D".bytes() {
+            for byte in "one café three\x1b[1;5D\x1b[1;6D".bytes() {
                 decoder.feed(&mut draft, byte);
             }
-            assert_eq!(draft.selection().map(|r| &draft.text[r]), Some("два "));
+            assert_eq!(draft.selection().map(|r| &draft.text[r]), Some("café "));
             for byte in "界 \x1b[F\x1b[1;2D\x18\x19".bytes() {
                 decoder.feed(&mut draft, byte);
             }
@@ -2702,24 +2717,37 @@ budget: {turns: 8, time: 90}
             Ok(())
         };
         schema(
-            "write.json",
+            "write.yaml",
             r#"$schema: https://json-schema.org/draft/2020-12/schema
                 type: object
                 additionalProperties: false
-                required: [path, content]
+                required:
+                  - path
+                  - content
                 properties:
-                  path: {type: string, enum: [Cargo.toml, src/lib.rs, src/main.rs, tests/cli.rs]}
-                  content: {type: string, maxLength: 20000}
+                  path:
+                    type: string
+                    enum:
+                      - Cargo.toml
+                      - src/lib.rs
+                      - src/main.rs
+                      - tests/cli.rs
+                  content:
+                    type: string
+                    maxLength: 20000
             "#,
         )?;
         schema(
-            "manifest.json",
+            "manifest.yaml",
             r#"$schema: https://json-schema.org/draft/2020-12/schema
                 type: object
                 additionalProperties: false
-                required: [manifest]
+                required:
+                  - manifest
                 properties:
-                  manifest: {type: string, pattern: "^project/Cargo.toml$"}
+                  manifest:
+                    type: string
+                    pattern: '^project/Cargo.toml$'
             "#,
         )?;
         let helper = r#"import pathlib, sys
@@ -2751,7 +2779,7 @@ cmds:
   - name: write_file
     run: python3 e2e_tools.py write {path} {content}
     desc: Write one project file in the workspace. Use this to create or repair Rust source.
-    schema: !include schemas/write.json
+    schema: !include schemas/write.yaml
     timeout: 10s
   - name: cargo_check
     run: sh -c 'cd project && cargo check'

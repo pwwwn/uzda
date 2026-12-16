@@ -23,6 +23,7 @@ pub struct Manifest {
     pub models: Vec<ModelProfile>,
     #[serde(default)]
     pub stages: Vec<StageDef>,
+
     #[serde(default)]
     pub budget: Limits,
     #[serde(default)]
@@ -61,9 +62,13 @@ pub struct ModelParams {
     #[serde(default)]
     pub top_p: Option<f64>,
     #[serde(default)]
+    pub frequency_penalty: Option<f64>,
+    #[serde(default)]
     pub max_tokens: Option<u64>,
     #[serde(default)]
     pub reasoning: Option<bool>,
+    #[serde(default)]
+    pub stream: Option<bool>,
 }
 
 impl ModelParams {
@@ -72,18 +77,20 @@ impl ModelParams {
             temperature: self.temperature.or(base.temperature),
             seed: self.seed.or(base.seed),
             top_p: self.top_p.or(base.top_p),
+            frequency_penalty: self.frequency_penalty.or(base.frequency_penalty),
             max_tokens: self.max_tokens.or(base.max_tokens),
             reasoning: self.reasoning.or(base.reasoning),
+            stream: self.stream.or(base.stream),
         }
     }
 }
 
 /// A text reference is resolved when the harness is loaded, not while parsing YAML.
-pub struct ReadRef {
+pub struct FileRef {
     path: String,
 }
 
-impl ReadRef {
+impl FileRef {
     fn tagged(path: String) -> Self {
         Self { path }
     }
@@ -97,28 +104,28 @@ impl ReadRef {
     }
 }
 
-impl From<&str> for ReadRef {
+impl From<&str> for FileRef {
     fn from(path: &str) -> Self {
         Self::legacy(path.into())
     }
 }
 
 #[derive(Deserialize)]
-enum ReadTag {
-    #[serde(rename = "read")]
-    Read(String),
+enum FileTag {
+    #[serde(rename = "file")]
+    File(String),
 }
 
-impl<'de> Deserialize<'de> for ReadRef {
+impl<'de> Deserialize<'de> for FileRef {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
         #[derive(Deserialize)]
         #[serde(untagged)]
         enum Repr {
-            Tagged(ReadTag),
+            Tagged(FileTag),
             Legacy(String),
         }
         Ok(match Repr::deserialize(d)? {
-            Repr::Tagged(ReadTag::Read(path)) => Self::tagged(path),
+            Repr::Tagged(FileTag::File(path)) => Self::tagged(path),
             Repr::Legacy(path) => Self::legacy(path),
         })
     }
@@ -150,7 +157,7 @@ fn default_name() -> String {
 
 pub struct PromptDef {
     pub name: String,
-    pub path: Option<ReadRef>,
+    pub path: Option<FileRef>,
     pub text: Option<String>,
     pub policy: String,
 }
@@ -160,7 +167,7 @@ impl<'de> Deserialize<'de> for PromptDef {
         #[derive(Deserialize)]
         #[serde(untagged)]
         enum Text {
-            Read(ReadTag),
+            File(FileTag),
             Inline(String),
         }
         #[derive(Deserialize)]
@@ -175,8 +182,8 @@ impl<'de> Deserialize<'de> for PromptDef {
         }
         let f = Fields::deserialize(d)?;
         let (path, text) = match (f.path, f.text) {
-            (Some(path), None) => (Some(ReadRef::legacy(path)), None),
-            (None, Some(Text::Read(ReadTag::Read(path)))) => (Some(ReadRef::tagged(path)), None),
+            (Some(path), None) => (Some(FileRef::legacy(path)), None),
+            (None, Some(Text::File(FileTag::File(path)))) => (Some(FileRef::tagged(path)), None),
             (None, Some(Text::Inline(text))) => (None, Some(text)),
             _ => {
                 return Err(serde::de::Error::custom(
@@ -234,7 +241,7 @@ impl<'de> Deserialize<'de> for MessageDef {
 pub struct SkillDef {
     #[serde(default)]
     pub name: String,
-    pub instr: ReadRef,
+    pub instr: FileRef,
     #[serde(default)]
     pub desc: String,
 }
@@ -366,20 +373,23 @@ pub struct Param {
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 #[derive(Clone)]
 pub struct ObjectSchema {
-    #[serde(rename = "type")]
+    #[serde(default, rename = "type")]
     object: ObjectType,
+    #[serde(default)]
     properties: std::collections::BTreeMap<String, Property>,
     #[serde(default)]
-    required: Vec<String>,
+    required: Option<Vec<String>>,
+    #[serde(default)]
     additional_properties: bool,
     #[serde(rename = "$schema")]
     dialect: Option<String>,
 }
 
-#[derive(Deserialize)]
+#[derive(Default, Deserialize)]
 #[serde(rename_all = "lowercase")]
 #[derive(Clone)]
 enum ObjectType {
+    #[default]
     Object,
 }
 
@@ -387,7 +397,7 @@ enum ObjectType {
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 #[derive(Clone)]
 struct Property {
-    #[serde(rename = "type")]
+    #[serde(default, rename = "type")]
     kind: Kind,
     #[serde(default)]
     description: String,
@@ -412,10 +422,19 @@ impl ObjectSchema {
             bail!("additionalProperties must be false");
         }
         let mut required = std::collections::HashSet::new();
-        for name in &self.required {
-            if !self.properties.contains_key(name) || !required.insert(name.as_str()) {
-                bail!("required: unknown or duplicate property {name:?}");
+        if let Some(names) = self.required {
+            for name in names {
+                if !self.properties.contains_key(&name) || !required.insert(name.clone()) {
+                    bail!("required: unknown or duplicate property {name:?}");
+                }
             }
+        } else {
+            required.extend(
+                self.properties
+                    .iter()
+                    .filter(|(_, property)| property.default.is_none())
+                    .map(|(name, _)| name.clone()),
+            );
         }
         Ok(self
             .properties

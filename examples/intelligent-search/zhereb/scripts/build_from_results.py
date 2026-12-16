@@ -66,7 +66,7 @@ def collect_rows(run_dir):
         raise ValueError(f"{results}: expected a Ryskat results directory")
     required_checks = {
         metric["name"] for metric in load_mapping(EXAMPLE.parent / "arena.yaml")["metrics"]
-        if metric["calc"] in BOOLEAN_CALCS
+        if metric.get("calc") in BOOLEAN_CALCS
     }
     rows = []
     usage_files = sorted(results.glob("*/*/*/usage.yaml"))

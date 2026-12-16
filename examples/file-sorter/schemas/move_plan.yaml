@@ -1,0 +1,16 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+type: object
+properties:
+  root:
+    type: string
+    description: Existing root directory. All move sources and destinations must remain beneath this directory.
+  moves:
+    type: string
+    description: >-
+      JSON text for a relative move array. Example:
+      [{"src":"production/tpp/a.doc","dest":"projects/production/tpp/a.doc"}].
+      Use [] if none.
+required:
+  - root
+  - moves
+additionalProperties: false

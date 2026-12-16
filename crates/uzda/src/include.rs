@@ -23,7 +23,7 @@ pub fn read(path: &Path, limit: u64) -> anyhow::Result<String> {
 }
 
 pub fn read_ref(root: &Path, spec: &str) -> anyhow::Result<std::path::PathBuf> {
-    target(root, root, spec, "!read")
+    target(root, root, spec, "!file")
 }
 
 fn target(root: &Path, dir: &Path, spec: &str, tag: &str) -> anyhow::Result<std::path::PathBuf> {
@@ -56,7 +56,7 @@ pub fn parse_manifest<T: DeserializeOwned>(
     root: &Path,
     file: &Path,
 ) -> anyhow::Result<T> {
-    // The YAML library's strict tag mode rejects application tags before Serde can decode !read.
+    // The YAML library's strict tag mode rejects application tags before Serde can decode !file.
     parse_with(text, root, Some(file), crate::budget::MAX_INCLUDES, false)
 }
 

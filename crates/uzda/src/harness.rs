@@ -286,6 +286,7 @@ fn build(m: Manifest, dir: PathBuf) -> anyhow::Result<Harness> {
             },
         );
     }
+
     for sd in &m.stages {
         refs(&sd.prompt, &prompts, &format!("stages[{}].prompt", sd.name))?;
         refs(&sd.calls, &tools, &format!("stages[{}].calls", sd.name))?;
@@ -491,6 +492,11 @@ fn validate_params(p: &ModelParams) -> anyhow::Result<()> {
         && !(0.0..=1.0).contains(&v)
     {
         bail!("params.top_p: must be 0.0..=1.0");
+    }
+    if let Some(v) = p.frequency_penalty
+        && !(-2.0..=2.0).contains(&v)
+    {
+        bail!("params.frequency_penalty: must be -2.0..=2.0");
     }
     if let Some(m) = p.max_tokens
         && m == 0
@@ -722,7 +728,7 @@ mod history_tests {
 
         let h = build(
             serde_saphyr::from_str(
-                "model: {url: 'https://localhost/v1/', name: local, reasoning: false}\nparams: {temperature: 1.5, top_p: 0.5, seed: -2, max_tokens: 32}\nprompts:\n  - {name: z, text: First prompt.}\n  - {name: a, text: Second prompt., policy: pin}\ncmds:\n  - {name: z, run: 'printf hello'}\n  - {name: a, run: sh, timeout: 500ms, shell: true}\nbudget: {turns: 4, time: 12}\n",
+                "model: {url: 'https://localhost/v1/', name: local, reasoning: false}\nparams: {temperature: 1.5, top_p: 0.5, frequency_penalty: 0.4, seed: -2, max_tokens: 32}\nprompts:\n  - {name: z, text: First prompt.}\n  - {name: a, text: Second prompt., policy: pin}\ncmds:\n  - {name: z, run: 'printf hello'}\n  - {name: a, run: sh, timeout: 500ms, shell: true}\nbudget: {turns: 4, time: 12}\n",
             )?,
             PathBuf::new(),
         )?;
@@ -742,6 +748,7 @@ mod history_tests {
         assert_eq!(h.params.reasoning, Some(false));
         assert_eq!(h.params.temperature, Some(1.5));
         assert_eq!(h.params.top_p, Some(0.5));
+        assert_eq!(h.params.frequency_penalty, Some(0.4));
         assert_eq!(h.params.seed, Some(-2));
         assert_eq!(h.params.max_tokens, Some(32));
         assert_eq!(h.budget.turns, 4);
@@ -755,6 +762,10 @@ mod history_tests {
             ("  reasoningg: false\n", "reasoningg"),
             ("params: {path: params.yaml, seed: 1}\n", "params"),
             ("params: {top_p: 1.1}\n", "params.top_p"),
+            (
+                "params: {frequency_penalty: 2.1}\n",
+                "params.frequency_penalty",
+            ),
             ("  params: {temperature: 0}\n", "unknown field `params`"),
             (
                 "messages: [{name: missing, path: no-such-source.yaml}]\n",
@@ -833,7 +844,7 @@ mod history_tests {
     fn borrowed_window_matches_previous_selection_and_counts() {
         let records = [
             Entry::User(UserText::Plain("first".into())),
-            Entry::Model("я".repeat(CONTEXT_CHARS / 100)),
+            Entry::Model("é".repeat(CONTEXT_CHARS / 100)),
             Entry::User(UserText::Plain("second".into())),
             Entry::Model("界".repeat(CONTEXT_CHARS / 100 + 1)),
             Entry::Model(String::new()),
@@ -903,7 +914,7 @@ mod history_tests {
             percent: Some(1),
             ..Default::default()
         };
-        let entries = vec![Entry::Model("я".repeat(600)), Entry::Model("я".repeat(600))];
+        let entries = vec![Entry::Model("é".repeat(600)), Entry::Model("é".repeat(600))];
         assert_eq!(history.window(&entries).iter().count(), 2);
     }
 }
@@ -911,7 +922,33 @@ mod history_tests {
 #[cfg(test)]
 mod schema_tests {
     use super::*;
-    use crate::manifest::{Limits, Model, PromptDef, SkillDef, ToolDef};
+    use crate::manifest::{Limits, Model, ObjectSchema, PromptDef, SkillDef, ToolDef};
+
+    #[test]
+    fn minimal_tool_schema_defaults_to_required_string_properties() -> anyhow::Result<()> {
+        let schema: ObjectSchema =
+            serde_saphyr::from_str("properties:\n  path:\n    description: Local file path.\n")?;
+        let params = validate_tool_schema(schema, "read_file")?;
+
+        assert_eq!(params.len(), 1);
+        assert_eq!(params[0].name, "path");
+        assert!(matches!(params[0].kind, crate::manifest::Kind::Str));
+        assert!(params[0].required);
+        assert_eq!(params[0].desc, "Local file path.");
+        Ok(())
+    }
+
+    #[test]
+    fn defaults_and_empty_required_list_make_schema_properties_optional() -> anyhow::Result<()> {
+        let with_default: ObjectSchema =
+            serde_saphyr::from_str("properties:\n  limit:\n    type: integer\n    default: 10\n")?;
+        let explicit_optional: ObjectSchema =
+            serde_saphyr::from_str("properties:\n  query:\n    type: string\nrequired: []\n")?;
+
+        assert!(!validate_tool_schema(with_default, "tool")?[0].required);
+        assert!(!validate_tool_schema(explicit_optional, "tool")?[0].required);
+        Ok(())
+    }
 
     #[test]
     fn finish_can_be_omitted_from_a_text_only_stage() -> anyhow::Result<()> {

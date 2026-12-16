@@ -77,6 +77,36 @@ pub async fn execute(
     timeout: Duration,
     last_interrupt: &mut Option<Instant>,
 ) -> Result<(Run, String)> {
+    execute_inner(
+        uzda,
+        target,
+        input.as_bytes().to_vec(),
+        false,
+        timeout,
+        last_interrupt,
+    )
+    .await
+}
+
+pub async fn execute_script(
+    uzda: &Path,
+    target: &Path,
+    turns: &[String],
+    timeout: Duration,
+    last_interrupt: &mut Option<Instant>,
+) -> Result<(Run, String)> {
+    let input = serde_json::to_vec(turns)?;
+    execute_inner(uzda, target, input, true, timeout, last_interrupt).await
+}
+
+async fn execute_inner(
+    uzda: &Path,
+    target: &Path,
+    input: Vec<u8>,
+    script: bool,
+    timeout: Duration,
+    last_interrupt: &mut Option<Instant>,
+) -> Result<(Run, String)> {
     struct TraceDir(PathBuf);
     impl Drop for TraceDir {
         fn drop(&mut self) {
@@ -87,11 +117,11 @@ pub async fn execute(
     let dir = &cleanup.0;
     let started = Instant::now();
     let mut child = Command::new(uzda);
+    child.arg("run").arg(target).arg("--json").arg("--quiet");
+    if script {
+        child.arg("--script");
+    }
     child
-        .arg("run")
-        .arg(target)
-        .arg("--json")
-        .arg("--quiet")
         .env("UZDA_TRACE_DIR", dir)
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
@@ -110,10 +140,7 @@ pub async fn execute(
         // before consuming the entire query.
         let write = async {
             if let Some(mut stdin) = stdin {
-                stdin
-                    .write_all(input.as_bytes())
-                    .await
-                    .context("write run query")?;
+                stdin.write_all(&input).await.context("write run query")?;
             }
             Ok::<_, anyhow::Error>(())
         };

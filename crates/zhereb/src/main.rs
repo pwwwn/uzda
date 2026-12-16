@@ -1,5 +1,6 @@
 mod engine;
 mod manifest;
+mod smith;
 
 use anyhow::{Context, Result, bail};
 use manifest::{Manifest, Stage};
@@ -85,6 +86,8 @@ fn operation(stage: &Stage) -> &'static str {
         "pair"
     } else if stage.format.is_some() {
         "format"
+    } else if stage.smith.is_some() {
+        "smith"
     } else {
         "exec"
     }

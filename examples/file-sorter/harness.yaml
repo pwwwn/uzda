@@ -1,0 +1,50 @@
+url: http://127.0.0.1:9931/v1
+
+models:
+  - name: default
+    params: {temperature: 0, reasoning: false, max_tokens: 4096, stream: false}
+
+prompts:
+  - name: organizer
+    text: !file prompts/agent_system.md
+
+cmds:
+
+  - name: read_document
+    desc: Read metadata and a bounded text sample from one PDF or Office document.
+    run: python3 bin/read_document.py {path}
+    schema: !include schemas/read_file.yaml
+    timeout: 40
+
+  - name: inspect_collection
+    desc: Inventory the collection, compare existing topic groups, and sample real document contents. Read-only.
+    run: python3 bin/inspect_collection.py {path}
+    schema: !include schemas/read_file.yaml
+    timeout: 600
+
+  - name: validate_move_plan
+    desc: Validate proposed relative source/destination paths without changing any files.
+    run: python3 bin/plan_moves.py plan {root} {moves}
+    schema: !include schemas/move_plan.yaml
+    timeout: 40
+
+  - name: apply_move_plan
+    desc: Apply a validated move plan inside one root, refusing overwrite and creating an undo journal.
+    run: python3 bin/plan_moves.py apply {root} {moves}
+    schema: !include schemas/move_plan.yaml
+    timeout: 120
+
+stages:
+  - name: organize
+    desc: Inspect one office document and propose a safe, semantic folder.
+    prompt: [organizer]
+    calls: [read_document]
+    finish: true
+
+  - name: organize_collection
+    desc: Compare several structures using actual document content, choose the best, produce a complete move plan, validate it, then apply only supported safe moves after explanation.
+    prompt: [organizer]
+    calls: [inspect_collection, validate_move_plan, apply_move_plan]
+    finish: true
+
+budget: {turns: 12, time: 600}

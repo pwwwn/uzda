@@ -1,5 +1,5 @@
 /target/
-*.log
 .uzda/
+*.log
 __pycache__/
-.ruff_cache
+.ruff_cache/

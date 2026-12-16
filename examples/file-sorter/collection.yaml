@@ -1,0 +1,25 @@
+url: http://127.0.0.1:9931/v1
+
+models:
+  - name: default
+    params: {temperature: 0, reasoning: false, max_tokens: 4096, stream: false}
+
+prompts:
+  - name: organizer
+    text: !file prompts/agent_system.md
+
+cmds:
+  - name: inspect_collection
+    desc: Inventory a collection, read representative document contents and all standalone documents at the top level. Read-only.
+    run: python3 bin/inspect_collection.py {path}
+    schema: !include schemas/read_file.yaml
+    timeout: 600
+
+stages:
+  - name: organize_collection
+    desc: Compare archive structures based on actual document content and select a safe plan.
+    prompt: [organizer]
+    calls: [inspect_collection]
+    finish: true
+
+budget: {turns: 5, time: 600}

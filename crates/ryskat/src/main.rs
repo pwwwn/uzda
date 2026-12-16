@@ -16,6 +16,9 @@ use tokio::process::Command;
 struct Arena {
     #[serde(default)]
     harnesses: Vec<HarnessRef>,
+    #[serde(default)]
+    chats: Vec<ChatRef>,
+    #[serde(default)]
     datasets: Vec<DatasetRef>,
     metrics: Vec<Metric>,
     #[serde(default)]
@@ -34,6 +37,8 @@ struct Arena {
     sweeps: Vec<Sweep>,
     #[serde(default)]
     policy: Policy,
+    #[serde(default)]
+    budget: Budget,
 }
 #[derive(Debug, Deserialize)]
 struct HarnessRef {
@@ -43,6 +48,12 @@ struct HarnessRef {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct DatasetRef {
+    name: String,
+    path: PathBuf,
+}
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ChatRef {
     name: String,
     path: PathBuf,
 }
@@ -77,7 +88,11 @@ struct ReplayMessage {
 #[derive(Debug, Deserialize)]
 struct Task {
     name: String,
+    #[serde(default)]
     input: String,
+    #[serde(default)]
+    turns: Vec<String>,
+    #[serde(default)]
     expected: String,
 }
 #[derive(Debug, Deserialize)]
@@ -204,6 +219,13 @@ impl<'de> Deserialize<'de> for Check {
 }
 #[derive(Clone, Debug, Default, Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
+struct Budget {
+    #[serde(default)]
+    runs: Option<usize>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
 struct Policy {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     sample: Option<usize>,
@@ -240,6 +262,7 @@ fn dump(value: &impl serde::Serialize) -> Result<String> {
 struct Dataset {
     name: String,
     tasks: Vec<Task>,
+    chat: bool,
 }
 
 fn one() -> usize {
@@ -334,33 +357,57 @@ fn validate_replay_sources(a: &Arena, root: &Path, datasets: &[Dataset]) -> Resu
 }
 
 fn load_datasets(a: &Arena, root: &Path) -> Result<Vec<Dataset>> {
-    if a.datasets.is_empty() {
-        bail!("datasets must not be empty");
+    if a.datasets.is_empty() && a.chats.is_empty() {
+        bail!("datasets or chats must not be empty");
     }
+    if !a.datasets.is_empty() && !a.chats.is_empty() {
+        bail!("configure datasets or chats, not both");
+    }
+    let refs: Vec<(&str, &Path, bool)> = if a.chats.is_empty() {
+        a.datasets
+            .iter()
+            .map(|d| (d.name.as_str(), d.path.as_path(), false))
+            .collect()
+    } else {
+        a.chats
+            .iter()
+            .map(|d| (d.name.as_str(), d.path.as_path(), true))
+            .collect()
+    };
     let mut names = BTreeSet::new();
-    a.datasets
-        .iter()
-        .map(|d| {
-            if !valid_name(&d.name) || !names.insert(&d.name) {
-                bail!("invalid or duplicate dataset name {:?}", d.name);
+    refs.into_iter()
+        .map(|(name, path, chat)| {
+            if !valid_name(name) || !names.insert(name) {
+                bail!("invalid or duplicate dataset name {name:?}");
             }
-            let tasks: Vec<Task> = yaml(&root.join(&d.path))?;
+            let mut tasks: Vec<Task> = yaml(&root.join(path))?;
             if tasks.is_empty() {
-                bail!("dataset {} is empty", d.name);
+                bail!("dataset {name} is empty");
             }
             let mut task_names = BTreeSet::new();
-            for task in &tasks {
+            for task in &mut tasks {
                 if !valid_name(&task.name) || !task_names.insert(&task.name) {
                     bail!(
-                        "dataset {}: invalid or duplicate task name {:?}",
-                        d.name,
+                        "dataset {name}: invalid or duplicate task name {:?}",
                         task.name
                     );
                 }
+                if chat {
+                    if task.turns.is_empty() || task.turns.iter().any(|turn| turn.trim().is_empty())
+                    {
+                        bail!(
+                            "chat dataset {name} task {} requires non-empty turns",
+                            task.name
+                        );
+                    }
+                } else if task.input.trim().is_empty() {
+                    bail!("dataset {name} task {} requires input", task.name);
+                }
             }
             Ok(Dataset {
-                name: d.name.clone(),
+                name: name.to_owned(),
                 tasks,
+                chat,
             })
         })
         .collect()
@@ -372,6 +419,9 @@ fn validate_arena(a: &Arena, root: &Path, tasks: usize) -> Result<()> {
     }
     if a.harnesses.is_empty() == a.traces.is_empty() {
         bail!("configure exactly one candidate source: harnesses or traces");
+    }
+    if !a.chats.is_empty() && !a.datasets.is_empty() {
+        bail!("configure datasets or chats, not both");
     }
     if !a.traces.is_empty() && !a.sweeps.is_empty() {
         bail!("sweeps are only supported for harness candidates");
@@ -528,6 +578,9 @@ fn validate_arena(a: &Arena, root: &Path, tasks: usize) -> Result<()> {
     if a.policy.sample == Some(0) {
         bail!("policy.sample must be positive when set")
     }
+    if a.budget.runs == Some(0) {
+        bail!("budget.runs must be positive when set")
+    }
     if matches!(a.policy.promote, Promote::Better)
         && a.policy
             .sample
@@ -638,12 +691,31 @@ fn validate_arena(a: &Arena, root: &Path, tasks: usize) -> Result<()> {
     } else {
         a.traces.len()
     };
-    let count = sweep::candidate_count(&a.sweeps, base_candidates)?;
+    let full_count = sweep::candidate_count(&a.sweeps, base_candidates)?;
+    let count = if a.policy.sample.is_some() && a.traces.is_empty() {
+        a.policy.sample.unwrap().min(full_count)
+    } else {
+        full_count
+    };
     if count == 0 {
         bail!("candidate space must not be empty");
     }
     if max_runs(a, count, tasks).is_none() {
         bail!("tournament run count overflows the supported range");
+    }
+    if let Some(runs) = a.budget.runs {
+        if runs > 10_000 {
+            bail!("budget.runs must not exceed 10000 complete passes");
+        }
+        if !a.stages.iter().any(|stage| stage.smith.is_some()) {
+            bail!("budget.runs requires at least one stage with smith");
+        }
+        if a.policy.sample.is_none() {
+            bail!("budget.runs requires policy.sample to bound each complete pass");
+        }
+        if matches!(a.policy.promote, Promote::Better) {
+            bail!("budget.runs cannot be combined with policy.promote: better");
+        }
     }
 
     for stage in &a.stages {
@@ -774,28 +846,89 @@ fn sample_candidates(
         .collect()
 }
 
-fn effective_stages(a: &Arena) -> Vec<Stage> {
-    if !a.stages.is_empty() {
-        return a.stages.clone();
+fn sample_mutation_pool(
+    parents: &[usize],
+    children: &[usize],
+    candidates: &[Box<Candidate>],
+    policy: &Policy,
+    stage: &str,
+) -> Vec<usize> {
+    let Some(limit) = policy.sample else {
+        return parents.iter().chain(children).copied().collect();
+    };
+    if limit == 0 {
+        return Vec::new();
     }
-    vec![Stage {
-        name: Some("select".into()),
-        stage: None,
-        metrics: Vec::new(),
-        checks: a
-            .select
-            .as_ref()
-            .map_or_else(Vec::new, |select| select.checks.clone()),
-        by: a.select.as_ref().map(|select| select.by.clone()),
-        tie_break: a
-            .select
-            .as_ref()
-            .map_or_else(Vec::new, |select| select.tie_break.clone()),
-        keep: a.select.as_ref().map_or(1, |select| select.keep),
-        sweeps: Vec::new(),
-        smith: None,
-        trials: 1,
-    }]
+
+    let reserve_parent = usize::from(limit > 1 && !parents.is_empty());
+    let child_limit = limit.saturating_sub(reserve_parent);
+    let mut selected = sample_candidates(
+        children,
+        candidates,
+        &Policy {
+            sample: Some(child_limit.max(1)),
+            seed: policy.seed,
+            promote: Promote::Never,
+        },
+        &format!("{stage}-children"),
+    );
+    selected.truncate(child_limit);
+    let parent_limit = limit.saturating_sub(selected.len());
+    selected.extend(sample_candidates(
+        parents,
+        candidates,
+        &Policy {
+            sample: Some(parent_limit),
+            seed: policy.seed,
+            promote: Promote::Never,
+        },
+        &format!("{stage}-parents"),
+    ));
+    selected
+}
+
+fn effective_stages(a: &Arena) -> Vec<Stage> {
+    let mut stages = if !a.stages.is_empty() {
+        a.stages.clone()
+    } else {
+        vec![Stage {
+            name: Some("select".into()),
+            stage: None,
+            metrics: Vec::new(),
+            checks: a
+                .select
+                .as_ref()
+                .map_or_else(Vec::new, |select| select.checks.clone()),
+            by: a.select.as_ref().map(|select| select.by.clone()),
+            tie_break: a
+                .select
+                .as_ref()
+                .map_or_else(Vec::new, |select| select.tie_break.clone()),
+            keep: a.select.as_ref().map_or(1, |select| select.keep),
+            sweeps: Vec::new(),
+            smith: None,
+            trials: 1,
+        }]
+    };
+
+    let passes = a.budget.runs.unwrap_or(1);
+    if passes <= 1 {
+        return stages;
+    }
+    let Some(first_mutation) = stages.iter().position(|stage| stage.smith.is_some()) else {
+        return stages;
+    };
+    let cycle = stages[first_mutation..].to_vec();
+    for pass in 1..passes {
+        for (offset, mut stage) in cycle.iter().cloned().enumerate() {
+            let index = first_mutation + offset;
+            let label = stage_label(&stage, index).to_owned();
+            stage.name = Some(format!("{label}-{}", pass + 1));
+            stage.stage = None;
+            stages.push(stage);
+        }
+    }
+    stages
 }
 
 fn stage_label(stage: &Stage, index: usize) -> &str {
@@ -872,6 +1005,30 @@ fn sweep_grid_dimensions(sweeps: &[Sweep]) -> Result<Vec<usize>> {
         .collect()
 }
 
+fn candidate_ordinals(count: usize, sample: Option<usize>, seed: u64, scope: &str) -> Vec<usize> {
+    let Some(limit) = sample else {
+        return (0..count).collect();
+    };
+    if limit >= count {
+        return (0..count).collect();
+    }
+    let mut selected = BTreeSet::new();
+    for step in 0..limit {
+        let upper = count - limit + step + 1;
+        let key = format!("{seed}\0{scope}\0{step}");
+        let digest = ring::digest::digest(&SHA256, key.as_bytes());
+        let mut word = [0; 8];
+        word.copy_from_slice(&digest.as_ref()[..8]);
+        let draw = (u64::from_be_bytes(word) % upper as u64) as usize;
+        selected.insert(if selected.contains(&draw) {
+            upper - 1
+        } else {
+            draw
+        });
+    }
+    selected.into_iter().collect()
+}
+
 fn candidates(a: &Arena, root: &Path) -> Result<Vec<Candidate>> {
     let mut candidates = Vec::new();
     if !a.traces.is_empty() {
@@ -904,7 +1061,27 @@ fn candidates(a: &Arena, root: &Path) -> Result<Vec<Candidate>> {
         }
         return Ok(candidates);
     }
-    for base in &a.harnesses {
+    let total_sweep_count = sweep::candidate_count(&a.sweeps, 1)?;
+    let total_count = a
+        .harnesses
+        .len()
+        .checked_mul(total_sweep_count)
+        .context("candidate count overflow")?;
+    let selected_ordinals =
+        candidate_ordinals(total_count, a.policy.sample, a.policy.seed, "initial");
+    let per_harness_ordinals: Vec<Vec<usize>> = (0..a.harnesses.len())
+        .map(|harness_index| {
+            selected_ordinals
+                .iter()
+                .filter_map(|ordinal| {
+                    (ordinal % a.harnesses.len() == harness_index)
+                        .then_some(ordinal / a.harnesses.len())
+                })
+                .collect()
+        })
+        .collect();
+    let mut indexed_candidates = Vec::new();
+    for (harness_index, base) in a.harnesses.iter().enumerate() {
         let path = root.join(&base.harness);
         let harness: Value = yaml(&path)?;
         if !harness.is_object() {
@@ -921,22 +1098,18 @@ fn candidates(a: &Arena, root: &Path) -> Result<Vec<Candidate>> {
                 }
             }
         }
-        candidates.extend(
-            sweep::expand(&base.name, harness, &a.sweeps)
-                .with_context(|| format!("expand {}", path.display()))?,
-        );
+        let ordinals = &per_harness_ordinals[harness_index];
+        let variants = sweep::expand_ordinals(&base.name, harness, &a.sweeps, ordinals)
+            .with_context(|| format!("expand {}", path.display()))?;
+        indexed_candidates.extend(ordinals.iter().copied().zip(variants).map(
+            |(sweep_index, candidate)| (sweep_index * a.harnesses.len() + harness_index, candidate),
+        ));
     }
-    if a.harnesses.len() > 1 && !a.sweeps.is_empty() {
-        let per_harness = sweep::candidate_count(&a.sweeps, 1)?;
-        let grouped = candidates;
-        candidates = Vec::with_capacity(grouped.len());
-        for sweep_index in 0..per_harness {
-            for harness_index in 0..a.harnesses.len() {
-                candidates.push(grouped[harness_index * per_harness + sweep_index].clone());
-            }
-        }
-    }
-    Ok(candidates)
+    indexed_candidates.sort_by_key(|(ordinal, _)| *ordinal);
+    Ok(indexed_candidates
+        .into_iter()
+        .map(|(_, candidate)| candidate)
+        .collect())
 }
 
 async fn run_judge(
@@ -945,7 +1118,7 @@ async fn run_judge(
     payload: &Value,
     timeout: Duration,
     last_interrupt: &mut Option<std::time::Instant>,
-) -> Result<(f64, String)> {
+) -> Result<(f64, String, Option<String>)> {
     let input = serde_json::to_string(payload)?;
     let (run, trace) = ryskat::run::execute(uzda, harness, &input, timeout, last_interrupt).await?;
     if run.status != ryskat::run::RunStatus::Ok {
@@ -955,22 +1128,37 @@ async fn run_judge(
         );
     }
     let raw = run.answer.context("judge returned no answer")?;
-    let score = parse_judge_score(&raw)?;
-    Ok((
-        score,
-        serde_json::to_string_pretty(&serde_json::json!({"score":score,"trace":trace}))?,
-    ))
+    let (score, comment) = parse_judge_result(&raw)?;
+    let artifact = serde_json::to_string_pretty(
+        &serde_json::json!({"score":score,"comment":comment,"raw":raw,"trace":trace}),
+    )?;
+    Ok((score, artifact, comment))
 }
 
-fn parse_judge_score(raw: &str) -> Result<f64> {
-    let value: Value = serde_json::from_str(raw).context("judge answer must be a JSON number")?;
-    let score = value
-        .as_f64()
-        .context("judge answer must be a JSON number")?;
+fn parse_judge_result(raw: &str) -> Result<(f64, Option<String>)> {
+    let value: Value =
+        serde_json::from_str(raw).context("judge answer must be a JSON number or object")?;
+    let (score, comment) = if let Some(score) = value.as_f64() {
+        (score, None)
+    } else {
+        let score = value
+            .get("score")
+            .and_then(Value::as_f64)
+            .context("judge object must contain numeric score")?;
+        let comment = value
+            .get("comment")
+            .and_then(Value::as_str)
+            .context("judge object must contain string comment")?
+            .trim();
+        if comment.is_empty() {
+            bail!("judge comment must not be empty");
+        }
+        (score, Some(comment.to_owned()))
+    };
     if !score.is_finite() {
         bail!("judge score must be finite");
     }
-    Ok(score)
+    Ok((score, comment))
 }
 
 async fn run_probe(
@@ -1084,6 +1272,7 @@ fn smith_projection(
     allow: &[String],
     previous: Option<&Rank>,
     selected: &[(&Candidate, Option<&Rank>)],
+    child_number: usize,
 ) -> Result<Value> {
     let mut fields = serde_json::Map::new();
     for path in allow {
@@ -1112,9 +1301,24 @@ fn smith_projection(
         .iter()
         .map(|(candidate, rank)| summary(candidate, *rank))
         .collect();
+    const MUTATION_DIRECTIONS: [&str; 6] = [
+        "Improve continuity and memory for details established earlier in the conversation.",
+        "Make replies more directly responsive and reduce irrelevant follow-up questions.",
+        "Remove repeated phrasing and stale conversational loops without adding rigid rules.",
+        "Improve natural variation in rhythm while preserving the existing voice.",
+        "Handle user corrections more gracefully and avoid repeating a rejected approach.",
+        "Improve tone shifts so warmth, humor, curiosity, and playfulness blend naturally.",
+    ];
+    let direction =
+        MUTATION_DIRECTIONS[(child_number.saturating_sub(1)) % MUTATION_DIRECTIONS.len()];
+    let judge_feedback = previous
+        .map(|rank| rank.judge_feedback.clone())
+        .unwrap_or_default();
     Ok(serde_json::json!({
         "parent": summary(parent, previous),
         "selected_candidates": comparisons,
+        "judge_feedback": judge_feedback,
+        "mutation": {"child_number": child_number, "direction": direction},
         "editable_fields": fields,
         "allow": allow,
         "schema": {"patches": [{"path": "allowed prompt path", "value": "replacement text"}]}
@@ -1242,10 +1446,17 @@ fn plan(path: &Path) -> Result<()> {
     for c in &cs {
         println!("  {}", c.id)
     }
-    println!(
-        "maximum runs (full candidate space): {}",
-        max_runs(&a, cs.len(), task_count(&datasets)).expect("validated run count")
-    );
+    let full_candidates = if a.traces.is_empty() {
+        sweep::candidate_count(&a.sweeps, a.harnesses.len()).expect("validated candidates")
+    } else {
+        cs.len()
+    };
+    let full_runs =
+        max_runs(&a, full_candidates, task_count(&datasets)).expect("validated run count");
+    println!("maximum runs (full candidate space): {full_runs}");
+    if let Some(runs) = a.budget.runs {
+        println!("improvement budget: {runs} complete passes");
+    }
     if let Some(sample) = a.policy.sample {
         println!(
             "policy: sample up to {sample} candidates per stage (seed {})",
@@ -1325,6 +1536,8 @@ async fn run_arena(path: &Path) -> Result<()> {
     let mut pool: Vec<_> = (0..candidates.len()).collect();
     let mut ranked = BTreeMap::new();
     let mut selected = Vec::new();
+    let mut execution_cache: BTreeMap<String, (ryskat::run::Run, String)> = BTreeMap::new();
+    let mut judge_cache: BTreeMap<String, (f64, String, Option<String>)> = BTreeMap::new();
     let finished = true;
     let mut skipped_final = false;
 
@@ -1332,16 +1545,43 @@ async fn run_arena(path: &Path) -> Result<()> {
         let name = stage_label(stage, index);
         let last_round = index + 1 == stages.len();
         let stage_sweeps = stage_sweeps(&a, stage)?;
+        let mut generated_children = Vec::new();
+        let mut mutation_parents = Vec::new();
         if let Some(smith_name) = &stage.smith {
             let smith = a
                 .smiths
                 .iter()
                 .find(|smith| smith.name == *smith_name)
                 .expect("validated smith");
-            let parents = pool.clone();
+            let parent_sampling = Policy {
+                sample: a.policy.sample.map(|limit| {
+                    if limit > 1 {
+                        limit.saturating_sub(1).max(1)
+                    } else {
+                        limit
+                    }
+                }),
+                seed: a.policy.seed,
+                promote: Promote::Never,
+            };
+            let parents = sample_candidates(&pool, &candidates, &parent_sampling, name);
+            mutation_parents = parents.clone();
+            pool = parents.clone();
             let mut children = Vec::new();
-            for parent_index in parents.iter().copied() {
+            let mutation_call_limit =
+                a.policy.sample.map_or(
+                    usize::MAX,
+                    |limit| {
+                        if limit > 1 { limit - 1 } else { limit }
+                    },
+                );
+            let mut mutation_attempts = 0usize;
+            'parents: for parent_index in parents.iter().copied() {
                 for child_number in 0..smith.children {
+                    if mutation_attempts >= mutation_call_limit {
+                        break 'parents;
+                    }
+                    mutation_attempts += 1;
                     let parent = candidates[parent_index].as_ref();
                     let comparisons: Vec<_> = parents
                         .iter()
@@ -1352,6 +1592,7 @@ async fn run_arena(path: &Path) -> Result<()> {
                         &smith.allow,
                         ranked.get(&parent_index),
                         &comparisons,
+                        child_number + 1,
                     )?;
                     let child_id =
                         smith_candidate_id(&parent.id, name, &smith.name, child_number + 1);
@@ -1447,7 +1688,8 @@ async fn run_arena(path: &Path) -> Result<()> {
                     children.push(candidates.len() - 1);
                 }
             }
-            pool.extend(children);
+            generated_children = children;
+            pool.extend(generated_children.iter().copied());
         }
         let mut stage_grid = if index == 0 {
             if a.policy.sample.is_some() {
@@ -1473,10 +1715,18 @@ async fn run_arena(path: &Path) -> Result<()> {
                         parent.harness_name.clone(),
                     )
                 };
-                let mut variants = sweep::expand(
+                let variant_count = sweep::candidate_count(&stage_sweeps, 1)?;
+                let ordinals = candidate_ordinals(
+                    variant_count,
+                    a.policy.sample,
+                    a.policy.seed,
+                    &format!("{name}:{parent_display}"),
+                );
+                let mut variants = sweep::expand_ordinals(
                     &format!("{}-{}", parent_display, name),
                     parent_harness,
                     &stage_sweeps,
+                    &ordinals,
                 )?;
                 for variant in &mut variants {
                     variant.display_name = format!("{}-{}", parent_display, variant.display_name);
@@ -1546,7 +1796,7 @@ async fn run_arena(path: &Path) -> Result<()> {
             }
             stage_grid = vec![pool.len()];
         }
-        if a.policy.sample.is_some() {
+        if a.policy.sample.is_some() && stage.smith.is_none() {
             let baseline: Vec<_> = pool
                 .iter()
                 .copied()
@@ -1569,7 +1819,15 @@ async fn run_arena(path: &Path) -> Result<()> {
                 &sample_policy,
                 name,
             ));
-        } else {
+        } else if stage.smith.is_some() && a.policy.sample.is_some() {
+            pool = sample_mutation_pool(
+                &mutation_parents,
+                &generated_children,
+                &candidates,
+                &a.policy,
+                name,
+            );
+        } else if stage.smith.is_none() {
             pool = sample_candidates(&pool, &candidates, &a.policy, name);
         }
         if a.policy.sample.is_some() {
@@ -1615,6 +1873,7 @@ async fn run_arena(path: &Path) -> Result<()> {
                 .map(|dataset| dataset.name.clone())
                 .collect();
             let active_dataset = std::cell::Cell::new(0);
+            let mut candidate_judge_feedback = Vec::new();
             let mut candidate_status = vec![format!("harness={}", candidate.harness_name)];
             candidate_status.extend(a.sweeps.iter().filter_map(|sweep| {
                 candidate
@@ -1641,6 +1900,20 @@ async fn run_arena(path: &Path) -> Result<()> {
                                 records.get(&(dataset.name.clone(), task.name.clone()))
                                     .or_else(|| records.get(&(String::new(), task.name.clone())))
                             });
+                            let execution_key = if candidate.replay.is_none() {
+                                let key = serde_json::json!({
+                                    "harness": candidate.harness,
+                                    "dataset": dataset.name,
+                                    "task": task.name,
+                                    "trial": trial,
+                                    "chat": dataset.chat,
+                                    "input": task.input,
+                                    "turns": task.turns,
+                                });
+                                Some(hash_bytes(serde_json::to_string(&key)?.as_bytes()))
+                            } else {
+                                None
+                            };
                             let result = if let Some(record) = replay_record {
                                 let answer = record.answer.clone().or_else(|| {
                                     record.conversation.iter()
@@ -1663,8 +1936,20 @@ async fn run_arena(path: &Path) -> Result<()> {
                                     answer: None, steps: None, tokens: None, wall: 0.0,
                                     reason: Some("trace_missing_task".into()),
                                 }, String::new()))
+                            } else if let Some(cached) = execution_key.as_ref().and_then(|key| execution_cache.get(key)) {
+                                Ok(cached.clone())
                             } else {
-                                ryskat::run::execute(&uzda, &harness_path, &task.input, child_timeout.min(remaining), &mut last_interrupt).await
+                                let executed = if dataset.chat {
+                                    ryskat::run::execute_script(&uzda, &harness_path, &task.turns, child_timeout.min(remaining), &mut last_interrupt).await
+                                } else {
+                                    ryskat::run::execute(&uzda, &harness_path, &task.input, child_timeout.min(remaining), &mut last_interrupt).await
+                                };
+                                if let (Some(key), Ok((run, trace))) = (execution_key.as_ref(), &executed)
+                                    && run.status == ryskat::run::RunStatus::Ok
+                                {
+                                    execution_cache.insert(key.clone(), (run.clone(), trace.clone()));
+                                }
+                                executed
                             };
                             let (usage, trace, error) = match result {
                                 Ok((usage, trace)) => {
@@ -1715,19 +2000,39 @@ async fn run_arena(path: &Path) -> Result<()> {
                                             "dataset": dataset.name,
                                             "task": task.name,
                                             "input": task.input,
+                                            "turns": task.turns,
                                             "expected": task.expected,
                                             "answer": usage.answer,
                                             "trace": trace,
                                         });
-                                        let scored = run_judge(
-                                            &uzda,
-                                            judge_harnesses.get(judge_name).expect("judge harness prepared"),
-                                            &payload,
-                                            child_timeout.min(remaining),
-                                            &mut last_interrupt,
-                                        ).await;
+                                        let judge_path = judge_harnesses.get(judge_name).expect("judge harness prepared");
+                                        let judge_key = hash_bytes(serde_json::to_string(&serde_json::json!({
+                                            "judge_harness": std::fs::read(judge_path)?,
+                                            "payload": payload,
+                                        }))?.as_bytes());
+                                        let scored = if let Some(cached) = judge_cache.get(&judge_key) {
+                                            Ok(cached.clone())
+                                        } else {
+                                            let scored = run_judge(
+                                                &uzda,
+                                                judge_path,
+                                                &payload,
+                                                child_timeout.min(remaining),
+                                                &mut last_interrupt,
+                                            ).await;
+                                            if let Ok(value) = &scored {
+                                                judge_cache.insert(judge_key, value.clone());
+                                            }
+                                            scored
+                                        };
                                         match scored {
-                                            Ok((score, raw)) => {
+                                            Ok((score, raw, comment)) => {
+                                                candidate_judge_feedback.push(serde_json::json!({
+                                                    "dataset": dataset.name,
+                                                    "task": task.name,
+                                                    "score": score,
+                                                    "comment": comment,
+                                                }));
                                                 let dir = results.join(&candidate.id).join(&dataset.name).join(&task.name).join(format!("trial-{}", trial + 1));
                                                 std::fs::create_dir_all(&dir)?;
                                                 std::fs::write(dir.join(format!("judge-{judge_name}.json")), raw)?;
@@ -1813,6 +2118,7 @@ async fn run_arena(path: &Path) -> Result<()> {
                     .is_some(),
                 metrics,
                 checks: BTreeMap::new(),
+                judge_feedback: candidate_judge_feedback,
                 stage: name.to_owned(),
             });
             if interrupted {
@@ -1981,7 +2287,7 @@ async fn run_arena(path: &Path) -> Result<()> {
 #[cfg(test)]
 mod stage_metric_tests {
     use super::{
-        Aggregate, Arena, Metric, Policy, Promote, Stage, Sweep, initial_candidate_grid,
+        Aggregate, Arena, Budget, Metric, Policy, Promote, Stage, Sweep, initial_candidate_grid,
         metric_values, smith_candidate_id, stage_metrics, sweep_grid_dimensions,
     };
     use serde_json::Value;
@@ -2043,6 +2349,7 @@ mod stage_metric_tests {
                     harness: "b.yaml".into(),
                 },
             ],
+            chats: Vec::new(),
             datasets: Vec::new(),
             metrics: Vec::new(),
             judges: Vec::new(),
@@ -2053,8 +2360,13 @@ mod stage_metric_tests {
             stages: Vec::new(),
             sweeps,
             policy: Policy::default(),
+            budget: Budget::default(),
         };
         assert_eq!(initial_candidate_grid(&arena).unwrap(), vec![2, 3, 5]);
+        assert_eq!(
+            super::candidate_ordinals(30, Some(12), 42, "initial").len(),
+            12
+        );
         let reversed: Vec<_> = arena.sweeps.iter().cloned().rev().collect();
         assert_eq!(sweep_grid_dimensions(&reversed).unwrap(), vec![5, 3]);
 
@@ -2081,14 +2393,16 @@ mod stage_metric_tests {
         )
         .unwrap();
         assert!(arena.harnesses.is_empty());
+        assert!(arena.chats.is_empty());
         assert!(arena.traces.is_empty());
         assert!(arena.stages.is_empty());
         assert_eq!(arena.policy.sample, None);
         assert_eq!(arena.policy.seed, 0);
-        assert!(serde_saphyr::from_str::<Arena>(
-            "datasets: [{name: sample, path: tasks.yaml}]\nmetrics: [{name: exact, calc: exact_normal}]\nbudget: {runs: 10}\n"
+        let with_budget: Arena = serde_saphyr::from_str(
+            "datasets: [{name: sample, path: tasks.yaml}]\nmetrics: [{name: exact, calc: exact_normal}]\nbudget: {runs: 10}\n",
         )
-        .is_err());
+        .unwrap();
+        assert_eq!(with_budget.budget.runs, Some(10));
         let stages = super::effective_stages(&arena);
         assert_eq!(stages.len(), 1);
         assert_eq!(stages[0].keep, 1);
@@ -2132,6 +2446,7 @@ mod stage_metric_tests {
         ];
         let arena = Arena {
             harnesses: Vec::new(),
+            chats: Vec::new(),
             datasets: Vec::new(),
             metrics: vec![exact, wall],
             judges: Vec::new(),
@@ -2142,11 +2457,54 @@ mod stage_metric_tests {
             stages: Vec::new(),
             sweeps: Vec::new(),
             policy: Policy::default(),
+            budget: Budget::default(),
         };
 
         let values: BTreeMap<_, _> = metric_values(&arena, &trials).into_iter().collect();
         assert_eq!(values["exact"], Some(5.0 / 8.0));
         assert_eq!(values["wall"], Some(2.5));
+    }
+
+    #[test]
+    fn sampled_sweep_ordinals_are_seeded_and_preserve_manifest_order() {
+        let first = super::candidate_ordinals(1_000_000, Some(7), 42, "stage-1");
+        assert_eq!(first.len(), 7);
+        assert!(first.windows(2).all(|pair| pair[0] < pair[1]));
+        assert_eq!(
+            first,
+            super::candidate_ordinals(1_000_000, Some(7), 42, "stage-1")
+        );
+        assert_ne!(
+            first,
+            super::candidate_ordinals(1_000_000, Some(7), 43, "stage-1")
+        );
+    }
+
+    #[test]
+    fn improvement_budget_repeats_the_complete_stage_cycle() {
+        let mut baseline = stage();
+        baseline.name = Some("baseline".into());
+        let mut improve = stage();
+        improve.name = Some("improve".into());
+        improve.smith = Some("smith".into());
+        let arena = Arena {
+            stages: vec![baseline, improve],
+            budget: Budget { runs: Some(3) },
+            policy: Policy {
+                sample: Some(1),
+                seed: 0,
+                promote: Promote::Never,
+            },
+            ..serde_saphyr::from_str::<Arena>(
+                "datasets: [{name: sample, path: tasks.yaml}]\nmetrics: [{name: exact, calc: exact_normal}]\n",
+            )
+            .unwrap()
+        };
+        let names: Vec<_> = super::effective_stages(&arena)
+            .iter()
+            .map(|round| round.name.clone().unwrap())
+            .collect();
+        assert_eq!(names, ["baseline", "improve", "improve-2", "improve-3"]);
     }
 
     #[test]
@@ -2193,15 +2551,50 @@ mod stage_metric_tests {
             pool,
             super::sample_candidates(&pool, &candidates, &Policy::default(), "screen")
         );
+
+        let parents = vec![0, 1];
+        let children = vec![2, 3, 4, 5];
+        let selected =
+            super::sample_mutation_pool(&parents, &children, &candidates, &policy, "mutate");
+        assert_eq!(selected.len(), 4);
+        assert!(selected.iter().any(|index| children.contains(index)));
+        assert!(selected.iter().any(|index| parents.contains(index)));
+
+        let child_only = super::sample_mutation_pool(
+            &parents,
+            &children,
+            &candidates,
+            &Policy {
+                sample: Some(1),
+                seed: 17,
+                promote: Promote::Never,
+            },
+            "mutate",
+        );
+        assert_eq!(child_only.len(), 1);
+        assert!(child_only.iter().all(|index| children.contains(index)));
     }
 
     #[test]
     fn judge_accepts_any_finite_json_number() {
         for raw in ["-12.5", "0", "1", "1e100"] {
-            assert!(super::parse_judge_score(raw).is_ok(), "{raw}");
+            assert!(super::parse_judge_result(raw).is_ok(), "{raw}");
         }
-        for raw in ["\"1\"", "true", "null", "[]", "{}", "NaN"] {
-            assert!(super::parse_judge_score(raw).is_err(), "{raw}");
+        assert_eq!(
+            super::parse_judge_result(r#"{"score":8,"comment":"good"}"#).unwrap(),
+            (8.0, Some("good".into()))
+        );
+        for raw in [
+            "\"1\"",
+            "true",
+            "null",
+            "[]",
+            "{}",
+            "NaN",
+            r#"{"score":"8","comment":"bad"}"#,
+            r#"{"score":8,"comment":"  "}"#,
+        ] {
+            assert!(super::parse_judge_result(raw).is_err(), "{raw}");
         }
     }
 
@@ -2209,6 +2602,7 @@ mod stage_metric_tests {
     fn stage_metrics_only_selects_declared_metrics() {
         let arena = Arena {
             harnesses: Vec::new(),
+            chats: Vec::new(),
             datasets: Vec::new(),
             metrics: vec![
                 Metric {
@@ -2236,6 +2630,7 @@ mod stage_metric_tests {
             stages: Vec::new(),
             sweeps: Vec::new(),
             policy: Policy::default(),
+            budget: Budget::default(),
         };
         assert_eq!(stage_metrics(&arena, &stage()), vec!["exact"]);
         let mut default_stage = stage();
@@ -2348,7 +2743,7 @@ fn single_line(answer: &str) -> bool {
         return false;
     }
     let lower = answer.to_lowercase();
-    !["ответ", "answer"].iter().any(|prefix| {
+    !["answer"].iter().any(|prefix| {
         lower.strip_prefix(prefix).is_some_and(|rest| {
             rest.chars()
                 .next()
@@ -2368,6 +2763,8 @@ struct Rank {
     name: String,
     metrics: BTreeMap<String, Option<f64>>,
     checks: BTreeMap<String, bool>,
+    #[serde(default)]
+    judge_feedback: Vec<Value>,
     eligible: bool,
     stage: String,
 }
@@ -2442,8 +2839,52 @@ fn write_reports(
         "\n## Winner\n\n`{}`",
         winner.as_deref().unwrap_or("none")
     )?;
+    let mut judge_files = Vec::new();
+    collect_judge_files(root, root, &mut judge_files)?;
+    if !judge_files.is_empty() {
+        md.push_str("\n## Judge comments\n\n");
+        for path in judge_files {
+            let Ok(value) = serde_json::from_slice::<Value>(&std::fs::read(&path)?) else {
+                continue;
+            };
+            let Some(comment) = value.get("comment").and_then(Value::as_str) else {
+                continue;
+            };
+            let relative = path.strip_prefix(root).unwrap_or(&path).display();
+            let score = value
+                .get("score")
+                .and_then(Value::as_f64)
+                .map(|score| format!(" (score: {score})"))
+                .unwrap_or_default();
+            writeln!(
+                md,
+                "- `{}`{} — {}",
+                markdown_cell(&relative.to_string()),
+                score,
+                markdown_cell(comment)
+            )?;
+        }
+    }
     std::fs::write(root.join("report.md"), md)?;
     Ok(selected_refs)
+}
+
+fn collect_judge_files(root: &Path, current: &Path, files: &mut Vec<PathBuf>) -> Result<()> {
+    for entry in std::fs::read_dir(current)? {
+        let entry = entry?;
+        let path = entry.path();
+        if path.is_dir() {
+            if path != root.join("judges") && path != root.join("smiths") {
+                collect_judge_files(root, &path, files)?;
+            }
+        } else if entry.file_name().to_string_lossy().starts_with("judge-")
+            && path.extension().is_some_and(|ext| ext == "json")
+        {
+            files.push(path);
+        }
+    }
+    files.sort();
+    Ok(())
 }
 
 fn markdown_cell(name: &str) -> String {

@@ -1,0 +1,37 @@
+harnesses:
+  - name: sorter
+    harness: harnesses/agent.yaml
+
+datasets:
+  - name: archive_tasks
+    path: tasks.runtime.yaml
+
+judges:
+  - name: sorter_quality
+    harness: judges/sorter-quality.yaml
+
+smiths:
+  - name: prompt_improver
+    harness: smiths/prompt-improver.yaml
+    allow: ["prompts[organizer].text"]
+    children: 1
+
+metrics:
+  - name: sorter_quality
+    judge: sorter_quality
+
+stages:
+  - stage: baseline
+    metrics: [sorter_quality]
+    by: sorter_quality
+    keep: 1
+    trials: 1
+  - stage: final
+    smith: prompt_improver
+    metrics: [sorter_quality]
+    by: sorter_quality
+    keep: 1
+    trials: 2
+
+policy:
+  promote: better
