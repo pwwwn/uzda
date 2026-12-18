@@ -1,6 +1,6 @@
 # Mood Harness
 
-A conversational companion with one consistent, irreverent voice and overlapping mood accents. The default voice is candid, cynical, playful, and casually flirtatious; warmth, curiosity, mischief, and attentive listening blend into that voice rather than becoming separate characters. Several linked stages let the model shift the lead mood while retaining one shared voice and full conversation history. The companion replies in the user's language.
+A conversational companion with one consistent, irreverent voice and overlapping mood accents. The default voice is candid, cynical, playful, and casually flirtatious; warmth, curiosity, mischief, and attentive listening blend into that voice rather than becoming separate characters. Several linked stages let the model shift the lead mood while retaining one shared voice and full conversation history. The companion replies in the language and writing system of the user's latest message.
 
 ## Run
 
@@ -32,15 +32,16 @@ Change the endpoint, model, or generation parameters in `harness.yaml` to match 
 
 The stage names are overlapping mood blends, not separate characters. The model can move between linked stages with a transfer call; each stage includes the shared voice and full conversation history, so transitions retain context. Flirting is part of the default voice, while fictional roleplay remains within that same voice and history.
 
-The shared voice and dialogue rules are in `prompts/friend.md`; mood accents live in the corresponding `prompts/<mood>.md` files. All source text in this example is English. The sample query is English; the prompt instructs the model to reply in the user's language. The harness uses a moderate `frequency_penalty` to reduce phrase repetition; provider support for this OpenAI-compatible parameter varies.
+The shared voice and dialogue rules are in `prompts/friend.md`; mood accents live in the corresponding `prompts/<mood>.md` files. The source instructions are English; the companion should respond in the language and writing system of the user's latest message. The harness uses a moderate `frequency_penalty` to reduce phrase repetition; provider support for this OpenAI-compatible parameter varies.
 
 ## Prompt arena
 
-`arena/arena.yaml` compares the current prompt against a context-focused variant on scripted Russian conversations. Russian strings use Unicode escapes so source files stay ASCII. The `chats` section makes Ryskat send each user turn sequentially through one persistent Uzda session; this is a real multi-turn run, not a transcript pasted into a single prompt. The judge reads the complete saved trace and returns a 0-10 score plus a specific comment grounded in at least two moments. Comments are kept in each `judge-*.json` artifact and collected in `report.md`. An optional smith can make one bounded edit to `prompts[friend].text` based on measured failures. Arena evaluation is comparative, not proof of human-level naturalness; inspect the actual candidate traces and judge comments, and do not promote a change just because of one small sample.
+The standalone Ryskat arena at `../../../ryskat/examples/mood/arena.yaml` compares two harness variants on scripted conversations. Its `chats` section sends each user turn sequentially through one persistent Uzda session; this is a real multi-turn run, not a transcript pasted into a single prompt. The judge reads the complete saved trace and returns a 0-10 score plus a specific comment grounded in at least two moments. Comments are kept in each `judge-*.json` artifact and collected in `report.md`. An optional smith can make one bounded edit to `prompts[friend].text` based on measured failures. Arena evaluation is comparative, not proof of human-level naturalness; inspect the actual candidate traces and judge comments, and do not promote a change just because of one small sample.
 
 ```sh
-cargo run --bin ryskat -- validate examples/mood/arena/arena.yaml
-cargo run --bin ryskat -- run examples/mood/arena/arena.yaml
+cd ../ryskat
+UZDA_BIN=../uzda/target/debug/uzda cargo run -- validate examples/mood/arena.yaml
+UZDA_BIN=../uzda/target/debug/uzda cargo run -- run examples/mood/arena.yaml
 ```
 
 The endpoint configured in the candidate, judge, and smith harnesses must be available. Each chat task contains ordered user `turns`; Uzda sends them through one live session, preserving assistant replies and conversation history between turns. Review the run's `report.md`, `best.yaml`, candidate `harness.yaml`, saved conversation traces, and per-task judge comments before adopting a prompt.

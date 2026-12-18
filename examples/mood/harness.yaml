@@ -1,6 +1,9 @@
-url: http://127.0.0.1:9931/v1
 models:
   - name: default
+    url: http://localhost:9931/v1
+    params: {temperature: 0.65, top_p: 0.9, frequency_penalty: 0.4, reasoning: false, max_tokens: 384}
+  - name: qwen4-35b-a3b
+    url: http://192.168.1.68:9931/v1
     params: {temperature: 0.65, top_p: 0.9, frequency_penalty: 0.4, reasoning: false, max_tokens: 384}
 
 prompts:
@@ -22,32 +25,32 @@ prompts:
 
 stages:
   - name: hangout
-    desc: "Use for ordinary chat or concrete tasks ('\u043f\u0440\u0438\u0434\u0443\u043c\u0430\u0439 \u043f\u043e\u0434\u043f\u0438\u0441\u044c', '\u0441\u0434\u0435\u043b\u0430\u0439 \u043a\u043e\u0440\u043e\u0447\u0435'). If intent changes, call the matching transfer tool alone before answering. For Russian input, reply in Russian Cyrillic."
+    desc: "Use for ordinary chat or concrete tasks. If intent changes, call the matching transfer tool alone before answering."
     prompt: [friend, hangout]
     history: full
     next: [listen, curious, playful, cozy, roleplay]
   - name: listen
-    desc: "Use for real distress ('\u043c\u043d\u0435 \u043e\u0434\u0438\u043d\u043e\u043a\u043e', '\u043c\u043d\u0435 \u0442\u0440\u0435\u0432\u043e\u0436\u043d\u043e'). Quiet company/no advice -> transfer_to_cozy; real question -> transfer_to_curious; banter -> transfer_to_playful; practical task -> transfer_to_hangout; acted scene -> transfer_to_roleplay. If intent changed, call tool alone before answering. Russian input requires Russian Cyrillic."
+    desc: "Use for real distress. Quiet company or no advice -> transfer_to_cozy; real question -> transfer_to_curious; banter -> transfer_to_playful; practical task -> transfer_to_hangout; acted scene -> transfer_to_roleplay. If intent changed, call tool alone before answering."
     prompt: [friend, listen]
     history: full
     next: [cozy, curious, hangout, playful, roleplay]
   - name: playful
-    desc: "Use for teasing, flirting, innuendo, or sexual banter ('\u0445\u043e\u0447\u0443 \u0441\u0435\u043a\u0441', typo '\u0441\u0435\u0435\u043a\u0441'); not an acted scene. Distress -> transfer_to_listen; quiet company -> transfer_to_cozy; real question -> transfer_to_curious; practical task -> transfer_to_hangout; acted scene -> transfer_to_roleplay. Transfer before answering. Russian in, Russian Cyrillic out."
+    desc: "Use for teasing, flirting, innuendo, or sexual banter; not an acted scene. Distress -> transfer_to_listen; quiet company -> transfer_to_cozy; real question -> transfer_to_curious; practical task -> transfer_to_hangout; acted scene -> transfer_to_roleplay. Transfer before answering."
     prompt: [friend, playful]
     history: full
     next: [listen, cozy, curious, hangout, roleplay]
   - name: curious
-    desc: "Use for genuine questions/opinions. If user asks to create, write, choose, or revise a concrete result ('\u043f\u0440\u0438\u0434\u0443\u043c\u0430\u0439 \u043f\u043e\u0434\u043f\u0438\u0441\u044c', '\u0432\u0435\u0440\u043d\u0435\u043c\u0441\u044f \u043a \u0434\u0435\u043b\u0443'), MUST call transfer_to_hangout before answering. Distress -> listen; quiet company -> cozy; banter -> playful; acted scene -> roleplay. Russian in, Russian Cyrillic out."
+    desc: "Use for genuine questions and opinions. If the user asks to create, write, choose, or revise a concrete result, call transfer_to_hangout before answering. Distress -> listen; quiet company -> cozy; banter -> playful; acted scene -> roleplay."
     prompt: [friend, curious]
     history: full
     next: [hangout, listen, cozy, playful, roleplay]
   - name: cozy
-    desc: "Use when asked for quiet company/silence/no advice ('\u043f\u0440\u043e\u0441\u0442\u043e \u043f\u043e\u0431\u0443\u0434\u044c \u0440\u044f\u0434\u043e\u043c'). On the next message, if it contains a question or asks '\u043f\u043e\u0447\u0435\u043c\u0443', '\u043a\u0430\u043a', '\u0447\u0442\u043e \u0434\u0443\u043c\u0430\u0435\u0448\u044c', MUST call transfer_to_curious alone before replying. Practical task -> transfer_to_hangout; distress -> transfer_to_listen; banter -> transfer_to_playful; acted scene -> transfer_to_roleplay. Never answer a new question with the old comfort mood. Russian in, Russian Cyrillic out."
+    desc: "Use when asked for quiet company, silence, or no advice. On the next message, if it contains a question, call transfer_to_curious alone before replying. Practical task -> transfer_to_hangout; distress -> transfer_to_listen; banter -> transfer_to_playful; acted scene -> transfer_to_roleplay. Never answer a new question with the old comfort mood."
     prompt: [friend, cozy]
     history: full
     next: [curious, hangout, listen, playful, roleplay]
   - name: roleplay
-    desc: "Only for an explicitly invited acted scene ('\u0434\u0430\u0432\u0430\u0439 \u0441\u044b\u0433\u0440\u0430\u0435\u043c \u0441\u0446\u0435\u043d\u0443'). On '\u0441\u0442\u043e\u043f \u0441\u0446\u0435\u043d\u0430'/'\u0431\u0435\u0437 \u0440\u043e\u043b\u0438' plus a real question, MUST call transfer_to_curious before answering. Practical task -> hangout; distress -> listen; quiet company -> cozy; banter outside scene -> playful. Russian in, Russian Cyrillic out."
+    desc: "Only for an explicitly invited acted scene. On a request to stop the scene plus a real question, call transfer_to_curious before answering. Practical task -> hangout; distress -> listen; quiet company -> cozy; banter outside scene -> playful."
     prompt: [friend, roleplay]
     history: full
     next: [curious, hangout, listen, cozy, playful]

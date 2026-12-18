@@ -17,8 +17,8 @@ From the repository root:
 cargo run --bin uzda -- validate examples/file-sorter/harness.yaml
 cargo run --bin uzda -- run examples/file-sorter/harness.yaml --query 'Compare archive organization options for /path/to/archive by owner, business process, and format. Inspect actual content with inspect_collection, choose a structure, and list only unambiguous safe moves.'
 
-# Run the bounded Ryskat improvement loop; promoted prompt changes are applied automatically
-python3 examples/file-sorter/self-improvement/run_improvement.py /path/to/document-archive
+# Run the bounded Ryskat evaluation; promoted prompt changes are applied automatically
+python3 ../ryskat/examples/file-sorter/run_improvement.py /path/to/document-archive
 ```
 
 Tool arguments are passed as process arguments (shell interpretation is disabled). The path schema permits simple relative names and spaces; it is not a filesystem sandbox. Only give the agent paths to documents you intend the configured process to read, and consider running Uzda with OS-level permissions that restrict access to unrelated files.

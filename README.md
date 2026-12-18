@@ -1,340 +1,183 @@
-# Uzda
+# uzda
 
-**Run agents, compare their behavior, inspect what they did, and turn validated results into reusable datasets.**
+Uzda is an agent runtime. It loads a YAML harness, calls an OpenAI-compatible model API, runs declared command and HTTP tools, and writes append-only YAML traces. It does not train models or read model weight files.
 
-This Rust workspace uses YAML for harnesses, task sets, traces, and data manifests. Each tool has its own command-line entry point; traces are the evidence connecting a run to its inputs, tool calls, outputs, and evaluation results.
+The related projects are now standalone repositories: [ryskat](https://github.com/pwwwn/ryskat) runs evaluation arenas, [zhereb](https://github.com/pwwwn/zhereb) builds artifacts from declared data sources, and [manezh](https://github.com/pwwwn/manezh) is a separate observer scaffold. Build and run each from its own repository; Uzda does not link their code.
 
-| Tool | Role |
-| --- | --- |
-| `uzda` | Runs a harness against a streaming OpenAI-compatible endpoint and records a YAML trace. |
-| `ryskat` | Evaluates harness variants on task sets and ranks candidates through configured tournament rounds. |
-| `zhereb` | Filters, splits, transforms, and exports declared YAML/JSONL data with a content-addressed cache. Raw session traces may need conversion first. |
-| `manezh` | Provides a browser interface for observing Uzda sessions. |
+## Build and quick start
 
-## Quick start
-
-Build with Rust supporting edition 2024. The live examples expect an OpenAI-compatible provider already running at `http://localhost:9931/v1` with model `default`; Uzda does not start that provider for you. Configure a different endpoint or model in the harness before running the live examples.
+Requires Rust with edition 2024 support. The example provider must already be running; Uzda does not launch a model server.
 
 ```sh
-cargo build --workspace --locked
-
-target/debug/uzda run examples/chat/harness.yaml --query 'What is the capital of Latvia?'
-target/debug/ryskat validate examples/intelligent-search/arena.yaml
-target/debug/ryskat run examples/intelligent-search/arena.yaml
+cargo build --locked
+cargo run -- run examples/chat/harness.yaml --query 'What is the capital of Latvia?'
+cargo run -- validate examples/chat/harness.yaml
 ```
 
-The [chat example](examples/chat/harness.yaml) makes a single request. The [Mood example](examples/mood/README.md) demonstrates a conversational companion with context-sensitive, overlapping moods that replies in the user's language. The [Intelligent Search example](examples/intelligent-search/README.md) shows how Ryskat compares harness variants, replays saved traces, and how Zhereb builds a benchmark or training data from trace results. Ryskat writes each candidate's metric row as it completes, then applies stage gates and ranking. Redirected stdout contains append-only YAML tables; `best.yaml` and `report.md` in the run directory hold structured results. See [Traces and observability](#traces-and-observability) for where the underlying traces live and what they contain.
+The example uses `http://127.0.0.1:9931/v1` and model profile `default`. Change its profile URL and model ID to match your provider. `cargo run -- chat examples/chat/harness.yaml` opens an interactive terminal session.
 
-### Terminal pipelines
+## CLI
 
-```sh
-printf 'Hello\n' | target/debug/uzda run examples/chat/harness.yaml | cat
-target/debug/uzda run examples/chat/harness.yaml --quiet < query.txt > answer.txt
-target/debug/uzda validate examples/chat/harness.yaml
+```text
+uzda run [MANIFEST] [--query TEXT]
+uzda chat [MANIFEST] [--query TEXT] [--resume TRACE_ID] [--text] [--no-color]
+uzda validate [MANIFEST]
+uzda serve MANIFEST
 ```
 
-`run` connects directly to the configured model endpoint; it does not start a
-server. By default it appends reply text to stdout as each model fragment
-arrives, even when piped. Text from a turn that later calls a tool or fails is
-already in the pipe; check the exit status if you require a complete reply.
-Planning, reasoning, and live tool output are not part of this text stream.
-`--quiet` hides tool output and `--verbose` adds session details to stderr.
-Use `--json` for one run summary written at completion instead of streamed text.
+`run` reads stdin when `--query` is omitted with piped input; pass `-` to read stdin explicitly. It streams reply text to stdout. Text emitted before a later tool call or error is not rolled back, so check the process exit status if you need a complete answer. `--quiet` hides tool output, `--verbose` adds stage/call/result events, and `--json` writes a completion summary instead of streamed answer text. `--script` reads a JSON array of user turns and keeps one session alive. Bounded loop recovery is enabled by default for `run` and `chat`; use `--no-loop-recovery` to disable it.
 
-### Interactive chat
+`chat` requires a Unix terminal and `stty`. Enter sends a draft or queues it while a turn is active; Alt+Enter inserts a newline. Ctrl+G cancels the active turn, Ctrl+C cancels or exits, and `/new`, `/trace`, and `/help` are available at the prompt. `--text` disables Markdown rendering, while `--no-color` (or `NO_COLOR=1`) disables color and styling. `--resume TRACE_ID` continues an existing trace. `!include PATH` sends a local UTF-8 file as a user message; the path is relative to the harness. `!dump [PATH]` prints or saves the prepared model request without sending a message.
 
-```sh
-cargo run --quiet --bin uzda -- chat examples/chat/harness.yaml
-```
-
-`chat` requires an ANSI-compatible Unix terminal and `stty`. Alt+Enter
-inserts a newline. Enter sends the draft when idle or queues it while a turn
-is active. With an empty draft, a second Enter moves that message to the
-front of the queue and requests cancellation of the active turn. Editing the
-draft ends the sequence.
-Queued messages appear below the reply and above the input prompt in delivery
-order; prioritized messages are bold with styling enabled. Long or multiline
-messages are previewed on one line and sent in full.
-On a terminal, the `- model:` label appears
-immediately and the reply streams as white text with Markdown styling,
-without YAML scalar markers. Saved traces and redirected YAML preserve the
-exact text. The terminal wraps both draft and reply. The `- user:` prompt
-stays below the reply, and you can edit the next draft while the model writes.
-Left/Right moves the caret; Ctrl+Left/Right moves
-by word. Hold Shift to select, including with Home/End. Up/Down recalls
-previous input and restores your draft when you return to the newest entry.
-Ctrl+A selects all, Alt+C copies the selection, Ctrl+X cuts it, and Ctrl+Y
-pastes from the chat's internal clipboard. Copy and cut also send the selection
-to the system clipboard via OSC 52 when the terminal and any multiplexer allow
-it. Ctrl+U clears the draft. Terminal paste inserts text without submitting it.
-Ctrl+G cancels the active turn without clearing the draft. Ctrl+C also cancels
-an active turn, or exits when idle.
-
-Use `chat --no-color` to disable color and Markdown styling, or
-`chat --text` to start the reply on its own line at the left margin. If stdout is redirected
-while stdin and stderr remain on a terminal, chat writes only committed,
-uncolored trace records to stdout. Chat, the saved trace, and the YAML trace
-view use the same record for each completed tool call, keyed by tool name:
+On a terminal, chat renders records as readable YAML-like entries while the answer streams. The saved trace remains the canonical record. A tool result is represented with a structured status; legacy `ok` results remain readable:
 
 ```yaml
-- tool:
-    read:
-      args: {"path":"notes.txt"}
-      ok: true
-      output: |
-        First line
-        Second line
+- tool: search_docs
+  args: {query: "retry"}
+  status: "404"
+  output: Not found
 ```
 
-Short output stays on one line. Multiline output uses a YAML literal block
-when possible. Older trace formats remain readable. The bold `- model:` label
-indicates a pending reply without a separate waiting line. Tool wait and model
-connection failure notices are terminal-only: they do not enter the saved trace,
-model context, or redirected YAML. Routine session events are hidden.
-Pass `-v` to also see reasoning and stage records. Turns share one trace and
-use the manifest's history policy. `/new` starts over without deleting the old
-trace, `/trace` shows its ID, and `/help` lists commands. Submit
-`!include "notes with spaces.md"` to send a local UTF-8 file as one user
-message. The path is relative to the manifest directory, and the trace
-stores the text, not the directive. Chat treats even `.yaml` files as text.
+`status` is system metadata; the model receives the result's `output`. HTTP error responses and nonzero command exit codes are still completed tool results, not transport failures. Transport, timeout, and response-projection failures use named statuses such as `dns_error`, `timeout`, `not_json`, `redirect_blocked`, or `rows_not_array`. Other completed results may use a numeric HTTP status or command exit code as a string.
 
-Use `!dump PATH` to save the exact JSON bytes of the most recently prepared
-model request, including during generation. The path is relative to the
-working directory and must not exist. At the idle prompt, `!dump` without a
-path prints the request to stderr. Neither form sends a message or changes the
-trace. Use the saved YAML or `GET /trace/{id}` to inspect trace records.
-Markdown styling in chat preserves the literal source markers.
-`--no-color` or `NO_COLOR=1` disables colors.
+## Harness manifest
 
-Use `run` for a single request, including piped input. Use `run -` to read
-stdin explicitly. `run` does not start a chat.
-
-### CLI benchmarks
-
-```sh
-cargo build --release
-cargo test --release benchmark_ -- --ignored --nocapture --test-threads=1
-```
-
-The pipeline benchmark uses a loopback SSE fixture, a temporary `HOME`, and the
-release binary. It checks stdout and stderr while timing a short answer, 2048
-SSE events, and a fixed tool call in default, quiet, and verbose modes. It reports p50 and
-p95 for 30 samples after five warm-ups. It measures the full subprocess run,
-including trace writes, not the latency of a real model or rendering to a TTY.
-Set `UZDA_BENCH_BIN` to override the binary path and `UZDA_BENCH_BEFORE` to
-compare against a saved release binary in the same run.
-
-### Real-provider E2E
-
-The ignored real-provider test runs the release binary as a subprocess against
-the provider configured by `examples/chat/harness.yaml`. It uses a temporary `HOME`
-and verifies the final answer plus the persisted `user`, `call`, successful
-`result`, and `model` trace records. It is intentionally opt-in because it
-requires a reachable provider and may consume model resources:
-
-```sh
-cargo build --release
-UZDA_E2E=1 UZDA_E2E_BIN="$PWD/target/release/uzda" \
-  cargo test --release real_provider_tool_trace -- --ignored --nocapture
-```
-
-This is distinct from the loopback benchmark: it does not use a mock SSE
-server. A successful process exit alone is not sufficient; the test inspects
-the trace to prove that the configured command was actually called.
-
-## A harness in YAML
+A minimal harness looks like this:
 
 ```yaml
-url: http://localhost:9931/v1
-
 models:
   - name: default
+    url: http://127.0.0.1:9931/v1
     id: default
-    params: {reasoning: false}
+    params: {temperature: 0, reasoning: false}
 
 prompts:
-  base: !file prompts/base.md
-
-messages:
-  demo:
-    - user: What is this project?
-    - model: It is a small terminal harness.
+  - name: brief
+    text: |
+      Answer directly. State assumptions when they materially affect the answer.
 
 cmds:
   - name: read
-    run: cat
+    run: cat {path}
     desc: Read a file.
 
 stages:
-  investigate:
-    desc: Gather information.
-    prompt: [base]
+  - name: investigate
+    desc: Gather information before answering.
+    prompt: [brief]
     calls: [read]
-    history: {use: demo, mode: overlay}
-    next: [review]
-  review:
-    desc: Review and answer.
-    prompt: [base]
+    next: [answer]
+  - name: answer
+    desc: Respond to the user.
+    prompt: [brief]
 
-budget:
-  turns: 30
-  time: 120
+budget: {turns: 30, time: 120}
 ```
 
-Use lists of named records for `prompts`, `messages`, `cmds`, `skills`,
-`models`, and `stages`; the first declared stage is the entry point. The
-provider URL is top-level, while `models.<profile>.id` is the provider model
-identifier. Each model profile can carry generation `params`, and a stage can
-select a profile and override those parameters.
+Declarations are named records. The first declared stage is the entry point. Stage references such as `prompt`, `calls`, `skills`, `model`, and `next` refer to those names. A stage can select a different model profile and override generation parameters. The default generation temperature is 0 when omitted.
 
-Use `!file` when a field needs the entire contents of a UTF-8 file as text:
+The legacy top-level `url` is accepted with a warning and acts as the provider URL for profiles that omit their own URL. New manifests should put `url` in each `models[]` profile. Each run/chat harness needs at least one usable provider URL. Profiles can point to different providers so stages can route to different engines.
+
+### Commands and skills
+
+`cmds` run external programs. Their `run` field is an argument template; shell interpretation is disabled by default. A JSON Schema-compatible `schema` validates arguments, and `{parameter}` placeholders are substituted only after validation. `shell: true` enables shell interpretation and cannot be combined with a schema. Optional fields include `desc`, `timeout` (30 seconds by default), `uid`, and `gid` (Unix only). Command exit failures are data returned to the model and are recorded with a string exit status.
+
+A skill declares instruction text with `instr` and an optional description. It is exposed only to stages that reference it. A successful activation records the activation, not the instruction text. Planning reads the current instruction file and disables tool calls for that request.
+
+### Native HTTP requests (`reqs`)
+
+`reqs` performs one native HTTP request; it never invokes a shell. Declare exactly one verb field, whose value is the URL. Query parameters belong in the URL. `body` is a structured JSON map and `text` is a raw string body; use at most one. Their default content types are `application/json` and `text/plain`, respectively, and explicit headers can override them.
+
+```yaml
+reqs:
+  - name: search_docs
+    get: https://docs.example.test/search?q={query}
+    headers:
+      Authorization: 'Bearer {env:UZDA_REQ_TOKEN}'
+    rows: results
+    pick:
+      title: title
+      url: url
+    limit: 5
+    timeout: 10
+    desc: Search the documentation index.
+```
+
+URL scheme and host must be literal. Placeholders are supported in path/query/fragment positions; path and query values are encoded. If no schema is given, placeholders infer required string arguments. A whole-value placeholder in a JSON body can retain the declared schema type; placeholders inside strings are interpolated. Raw `text` substitution is literal. Environment references are allowed only in header values, must use the `UZDA_REQ_` prefix, and fail if the variable is absent. Header values are not written to traces or request dumps.
+
+Raw response bodies are capped at 1 MiB before parsing, and rendered tool output is capped at 32 KiB by default. Same-host redirects are followed up to three times; cross-host redirects are blocked. Non-2xx HTTP responses are completed requests and preserve their numeric status as a string. Transport failures have named statuses. `pick` requires JSON; invalid JSON yields `not_json`. With `rows`, the selected value must be an array and each pick path is resolved relative to an item, yielding an array of records. Without `rows`, picks resolve from the root and yield one map. Paths support dotted keys, numeric indexes (`items[0]`), and array traversal (`items[]`); absent keys become `null`. There is no automatic zip, filter, wildcard, or expression language. Projection is applied before `limit`, rendering, and final `truncate`.
+
+### Prompts, messages, and includes
+
+Use `!file` (or the supported explicit `path:` form) for UTF-8 file contents used as prompt or skill text. Use `!include` for YAML/JSON data such as schemas, parameter maps, history records, or tool schemas:
 
 ```yaml
 prompts:
   - name: base
-    text: !file "prompts/base prompt.md"
-skills:
-  - name: review
-    instr: !file skills/review.md
-```
-
-Use `!include` when the referenced file contains YAML data. It inserts the
-parsed YAML node at that location, so mappings, sequences, scalars, and JSON
-(YAML-compatible) files keep their types. For example, model parameters,
-message records, history, and tool schemas can all be included directly:
-
-```yaml
-params: !include settings/generation.yaml
+    text: !file prompts/base.md
 cmds:
   - name: read
-    run: cat
+    run: cat {path}
     schema: !include schemas/read.yaml
 ```
 
-Both tags require a relative path under the manifest directory; paths from
-included YAML fragments are relative to the fragment. Absolute paths, `..`,
-directories, and symlinks escaping the manifest directory are rejected.
-Includes are expanded only while parsing configuration, are bounded in size,
-and cycles are rejected. Saved session traces do not resolve manifest tags.
-The older explicit `path:` form remains supported for text prompts and named
-message/history files; `run: cat` is a command, not a file reference.
+Includes are resolved relative to the file that contains the reference. Absolute paths, directory references, traversal outside the manifest directory, and symlink escapes are rejected. Includes are size-bounded and cycles are rejected. Saved traces do not resolve manifest tags.
 
-A `messages` entry can also be an inline trace sequence. Merely declaring a
-source does not send it to the model. Select it with a stage's `history.use`.
-`overlay` (default) puts the source before live history; `replace` sends only the source, excluding the current
-user message. `turns` budget the selected records and `percent` the character
-budget. The history shortcuts are `full`, `brief` (last 10 records), and
-`none` (from the last user record onward).
+A `messages` entry can be an inline trace sequence or a file. It is used only when selected by `history.use`. `overlay` adds it before live history; `replace` uses the source instead of prior live history, while retaining the current user message. History policies can bound the number of turns or context share; shortcuts include `full`, `brief` (last 10 records), and `none` (from the latest user record).
 
-If `stages` is omitted, Uzda creates a default stage containing the configured prompts, tools, and skills. Transitions listed in `next` are offered as `transfer_to_<stage>` tool calls; a model can still choose not to call them.
+If `stages` is omitted, Uzda creates a default stage from the configured prompts, tools, and skills. `next` transitions are exposed as `transfer_to_<stage>` calls; the model is not forced to use them. `budget.turns` defaults to 30 and `budget.time` is an optional session limit in seconds.
 
-| Section | Purpose |
-| --- | --- |
-| `url` / `models` | Provider base URL plus named model profiles. Profiles contain provider `id` and optional generation `params`, including `reasoning` and `frequency_penalty` (`-2.0..=2.0`). Requests default to `temperature: 0.0`; `top_p`, `seed`, `frequency_penalty`, and `max_tokens` are only sent if set. `reasoning` maps to the provider-specific `enable_thinking` field. |
-| `prompts` | Named instruction files; `pin` is the supported policy. |
-| `cmds` | `run` with `{parameter}` placeholders, optional `desc`, `timeout` (30 seconds by default), standard JSON `schema`, `shell` (default false), and Unix `uid`/`gid` overrides. |
-| `skills` | Required `instr` path and optional `desc`; exposed as tool calls in selected stages. |
-| `stages` | Required `desc`; optional `prompt`, `calls`, `skills`, `model`, `params`, `next`, `history`, and `finish` (default true). |
-| `messages` / `history` | Named history files and stage history selection. |
-| `budget` | Maximum model turns (default 30) and optional session time in seconds (unset by default). |
+## HTTP server
 
-Command schemas are separate, pretty-printed YAML files using the JSON Schema vocabulary. Execution templates belong to `cmds[].run`; `{parameter}` placeholders are replaced after model arguments are validated. Without a schema, a command accepts one terminal-like argument string. `shell: true` enables shell interpretation and cannot be combined with a schema.
-
-A successful skill call records the activation, not the instruction text.
-When the runtime or HTTP dump builds a planning request, it reads the current
-instruction from the manifest's file reference and disables tool calls for that
-request. A trace ending after activation can resume planning; nonblank model
-text (including an interrupted response) or a recorded refusal ends the pending
-activation. Reproducing an earlier request requires the same instruction file
-contents as when the request was sent.
-
-## HTTP API
-
-`POST /run` and `POST /run/{id}` return server-sent events. `session_start` contains the trace ID. `delta` appends model text; `call` and `result` track tools; `user` reports messages accepted into the trace from `/say`; `error` reports failures; and `done` carries the final reason. The SSE event ID is the replay cursor, not a duplicate payload field. Idle connections send an SSE comment every five seconds; this signals that the connection is open, not that a tool has produced output. Use `curl -N` to observe the stream without client-side output buffering.
-
-| Endpoint | Description |
-| --- | --- |
-| `POST /run` | Start a session with JSON `query`; optional `harness` and `hitch`. |
-| `POST /run/{id}` | Resume a trace with a new `query`. |
-| `POST /say` | Queue input for an active session: `trace_id`, `text`, optional `from`. |
-| `POST /stop/{id}` | Request a session stop. |
-| `GET /events/{id}?since=<seq>` | Follow events for an active session. |
-| `GET /trace/{id}?tail=<n>` | Read a trace, optionally limited to its last entries. |
-| `GET /dump/{id}?at=<n>` | Reconstruct a request and history metadata from the first `n` decoded entries (default: all). Supply `harness` if the run used a different manifest. This is a projection, not a capture of the last request. `meta.planning_skill` names the active skill, if any. |
-| `GET /traces` | List recent traces. |
-| `GET /sessions` | List active sessions. |
-| `GET /health` | Check server availability. |
-The runtime API intentionally does not serve a bundled dashboard.
-
-Event replay is bounded and available only while the session is active. A message accepted by `/say` may not be processed before the session ends. Alternative harness paths must be inside the default manifest directory.
-
-## Configuration
-
-Set `params.reasoning: false` in a model profile or stage override to request that the model skip its thinking phase.
-Uzda sends `enable_thinking` to the Chat Completions endpoint only when this
-setting is present. `true` requests thinking; omitting the setting leaves the
-provider default unchanged. This control is verified for mistral.rs 0.9.4 with
-the local model template; other providers or templates may ignore or reject it.
+`uzda serve MANIFEST` starts the HTTP/SSE API. The server binds to `127.0.0.1:8080` by default. `POST /run` and `POST /run/{id}` return server-sent events; the former starts a trace and the latter resumes one. Events include session start, text deltas, tool calls/results, accepted user messages, errors, and completion. `GET /events/{id}?since=N` follows active-session events; `GET /trace/{id}` reads saved records; `GET /dump/{id}?at=N` reconstructs a request projection; `GET /traces` lists traces; `GET /sessions` lists active sessions; `GET /health` checks availability. `POST /say` queues input and `POST /stop/{id}` requests a stop. Event replay is bounded and available only while a session is active. The API does not include the separate Manezh observer UI.
 
 | Environment variable | Purpose |
 | --- | --- |
-| `UZDA_ADDR` | Listen address; default `127.0.0.1:8080`. |
-| `UZDA_API_KEY` | Bearer token sent to the model endpoint. |
-| `UZDA_TOKEN` | Require a bearer token for API requests. |
-| `UZDA_CORS_ORIGIN` | Additional allowed web origin or `*`. |
-| `UZDA_STATE_DIR` | Explicit shared state root for Uzda, Ryskat, and Zhereb. Ryskat stores runs under `ryskat/runs/` within this root. |
-| `HOME` | Supplies the existing `~/.uzda` fallback. |
+| `UZDA_ADDR` | Server listen address (default `127.0.0.1:8080`). |
+| `UZDA_API_KEY` | Bearer key sent to the model provider. |
+| `UZDA_TOKEN` | Optional bearer token required by server API requests. |
+| `UZDA_CORS_ORIGIN` | Additional allowed origin or `*`. |
+| `UZDA_TRACE_DIR` | Explicit trace directory override. |
+| `UZDA_STATE_DIR` | State root; traces are stored in its `traces/` directory. |
+| `HOME` | Fallback state root: existing `~/.uzda`, otherwise `.uzda` under the current directory. |
 
-The HTTP host guard accepts localhost names and loopback addresses. Local origins are allowed by default. The separate observer does not provide a field for `UZDA_TOKEN`; use an authenticated client or an appropriate proxy when a token is configured.
+The server's host guard accepts localhost names and loopback addresses. Local origins are allowed by default. When `UZDA_TOKEN` is set, use an authenticated client or a trusted proxy. `GET /` serves `ui.html` from the harness directory if that file exists; Uzda does not bundle an observer dashboard.
 
-## Traces and observability
+## Security and limitations
 
-Traces are records of what happened, not automatically clean training examples. The state root is `UZDA_STATE_DIR` when set, an existing `~/.uzda` otherwise, or `.uzda` in the current directory. Uzda stores interactive/session traces at `<state-root>/traces/<id>.yaml`. Ryskat stores evaluation results under `<state-root>/ryskat/runs/<run-id>/results/`; each task trial typically has a `trace.yaml`, `usage.yaml`, and `metric.yaml`. A trace records the conversation and agent actions; the sibling usage and metric files record execution status and evaluation. Repeated trials and reruns are separate files, not necessarily independent examples.
+- Command tools run with the Uzda process's operating-system permissions. They are not sandboxed; `shell: true` allows shell interpretation. Treat harnesses and model-generated tool arguments as untrusted, and apply OS/container isolation and least privilege where needed.
+- HTTP request environment substitutions are restricted to `UZDA_REQ_*` header values; keep credentials out of manifests and traces.
+- Model output, tool output, and input documents can contain errors or adversarial instructions. Prompts are not an authorization boundary.
+- Tool output, provider responses, traces, and live event replay have explicit size or count bounds; output may be truncated and event replay is only for active in-process sessions.
+- Provider compatibility varies. Uzda expects streaming Chat Completions behavior, including the provider's stream terminator; not every nominally OpenAI-compatible server implements it identically.
 
-To find and inspect local session traces:
+## Traces and request inspection
 
-```sh
-state_root="${UZDA_STATE_DIR:-$HOME/.uzda}"
-find "$state_root/traces" -maxdepth 1 -type f -name '*.yaml' -printf '%T@ %p\n' | sort -nr | head
-sed -n '1,100p' "$state_root/traces/TRACE_ID.yaml"
-```
+Traces are append-only YAML files at `<state-root>/traces/<id>.yaml` (or under `UZDA_TRACE_DIR`). A new chat trace begins with a YAML comment identifying its harness, followed by manifest metadata including the schema version. Trace entries record user/model messages, reasoning, tool calls/results, stages, and loop-detection events. New completed tool records use the flat `tool`, `args`, `status`, and `output` fields; older nested and `ok`-based tool records remain readable. Tool-result status and output are distinct: status is for system consumers, while output is the model-visible content. Older traces that omit a schema version are read as version 0.
 
-For an evaluation trial, inspect its trace together with the sibling metadata, for example:
+Use `/trace/{id}` to inspect saved entries. `GET /dump/{id}?at=N` and chat's `!dump` reconstruct a model request; this is a projection based on the selected harness and trace prefix, not a byte-for-byte capture of an earlier provider request. Keep prompt/include file contents unchanged if you need to reproduce prior context.
 
-```sh
-sed -n '1,160p' "$HOME/.uzda/ryskat/runs/RUN_ID/results/CANDIDATE/DATASET/TASK/trial-1/trace.yaml"
-cat "$HOME/.uzda/ryskat/runs/RUN_ID/results/CANDIDATE/DATASET/TASK/trial-1/usage.yaml"
-cat "$HOME/.uzda/ryskat/runs/RUN_ID/results/CANDIDATE/DATASET/TASK/trial-1/metric.yaml"
-```
+Traces are evidence of execution, not automatically clean training data. Review tool results, model output, and evaluation context before reusing them.
 
-If `UZDA_STATE_DIR` is set, replace `$HOME/.uzda` with that state root. For a running server, `GET /traces` lists recent traces and `GET /trace/{id}` reads one; see [HTTP API](#http-api).
-
-Ryskat can replay saved candidate answers without calling the model; see [Replay saved traces](examples/intelligent-search/README.md#replay-saved-traces-without-launching-an-agent). To make a benchmark from a completed run, use the documented [results-to-benchmark workflow](examples/intelligent-search/README.md#build-a-benchmark-from-results), which selects passing results and preserves reference/holdout splits. Zhereb operates on declared data sources and stage artifacts; it does not automatically turn every raw Uzda session or Ryskat trace into a curated dataset. Inspect and convert traces into the expected YAML/JSONL row format first, and keep evaluation metadata when it is needed for filtering or provenance.
-
-Uzda appends ordinary YAML records in `traces/<id>.yaml`. Committed text records use inline or literal YAML scalars. A live model response grows in one `|2+` scalar, without a format-marker comment. Uzda's reader decodes escaped control characters and removes the separator before the next record. A generic YAML reader can parse the records but sees those escapes literally. Opening a trace never invents results for unmatched calls. Successful transfer tool results determine the stage without adding lifecycle noise to the trace. Runtime lifecycle events are logged to the server terminal; SSE provides useful live events.
-
-Traces are not encrypted or automatically redacted. They may contain user prompts, model output, tool arguments, and tool output; the configured model endpoint also receives request content. Review access, redact secrets and personal data, and check consent and retention requirements before sharing traces or using them for training.
-
-## Limitations and security
-
-- **Tools are not sandboxed.** Commands run with the runtime process's permissions; `shell: true` permits arbitrary shell commands. Use least privilege and external isolation where appropriate.
-- Model output, tool results, and documents can be wrong or contain adversarial instructions. Prompts are not an authorization boundary.
-- Stop requests and session deadlines do not guarantee immediate termination of subprocesses or their descendants.
-- Tool output and trace sizes are bounded; output may be truncated. Resume and event replay have limitations, including no coordination across server processes.
-- The document examples handle text files. Office extraction, OCR, and writing office formats require additional tools and are not built in.
-- The runtime does not bundle dashboard assets. Keep observation concerns in `manezh`.
-- Model providers differ. Uzda expects streaming Chat Completions responses with a `[DONE]` marker; compatibility is not universal.
-
-## Development
+## Development and tests
 
 ```sh
+cargo test --locked
 cargo fmt --all -- --check
-cargo test --workspace --locked
-cargo clippy --workspace --all-targets --locked -- -D warnings
-cargo build --workspace --locked
-python3 -B crates/ryskat/tests/pipeline_e2e.py
+cargo clippy --all-targets --locked -- -D warnings
 ```
+
+Some tests are ignored because they require an external provider or measure performance. Inspect the ignored test names in the source before running them; provider-backed tests can incur model costs. The standalone Ryskat repository contains its own pipeline E2E test (`tests/pipeline_e2e.py`); this file is no longer part of the Uzda repository.
+
+## Related projects and examples
+
+- [`examples/chat/`](examples/chat/harness.yaml) — minimal runtime harness.
+- [`examples/mood/`](examples/mood/README.md) — multi-stage conversational harness.
+- [`examples/file-sorter/`](examples/file-sorter/README.md) — command-tool workflow; review its filesystem permissions and scripts before use.
+- [Ryskat](https://github.com/pwwwn/ryskat) — evaluation arena and candidate selection.
+- [Zhereb](https://github.com/pwwwn/zhereb) — reproducible artifact builds from declared sources.
+- [Manezh](https://github.com/pwwwn/manezh) — separate observer scaffold; dashboard functionality is not implemented.
 
 ## License
 
-[MIT](LICENSE)
+MIT
