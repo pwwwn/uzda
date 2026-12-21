@@ -92,7 +92,9 @@ On the current working tree:
 - Ryskat: 36 tests passed; pipeline end-to-end: 14 tests passed.
 - Zhereb: 16 tests passed.
 - Manezh builds; no tests are defined.
-- `cargo build --release --locked` and `cargo package --locked --list --allow-dirty` passed on Linux x86_64. A Linux x86_64 GNU `.tar.gz` archive was assembled locally; its SHA-256 was verified, and the packaged binary version and example validation were checked. Cross-target builds, `.deb`/`.rpm` creation, and clean package-install tests have not yet run.
+- `cargo build --release --locked --target x86_64-unknown-linux-gnu` passed with the size-optimized profile. `file` and `ldd` confirm that the configured GNU Linux binary is a statically linked PIE executable. A Linux x86_64 GNU `.tar.gz` archive was rebuilt from the static-CRT binary and its checksum verified locally.
+- A `.deb` and `.rpm` were generated locally and their archive contents include the executable, README, and license. These are exploratory artifacts, not release-validated packages: this environment has no `dpkg-shlibdeps`, `dpkg-deb`, or `rpm` package inspection/install utilities, so Debian automatic dependency metadata and clean installation were not verified. The `.deb` builder explicitly warned that `$auto` dependencies were omitted.
+- AArch64 GNU and x86_64 musl cross-build attempts were blocked by missing `aarch64-linux-gnu-gcc` and `x86_64-linux-musl-gcc`; Windows and macOS targets have not been built locally. Rust target components alone do not provide their native linkers or SDKs.
 - No release tag was created and no release was published.
 
 Before publishing the draft, require successful GitHub Actions runs for every target in `.github/workflows/release.yml`, inspect the generated SBOM/dependency notices if added, install/test Linux packages in clean containers, test Windows archives on a clean Windows runner, verify all SHA-256 files, and complete the MCP compatibility/security review. Only report a gate as passing when its command was run on the exact tagged source and its successful result was observed.

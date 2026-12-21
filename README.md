@@ -20,7 +20,7 @@ Archives contain the executable, license, README, docs, and example harnesses. S
 
 ## Build and quick start
 
-Requires the pinned Rust toolchain in `rust-toolchain.toml` (Rust 1.99.0) and rustup. Uzda does not launch a model provider.
+Requires the pinned Rust toolchain in `rust-toolchain.toml` (Rust 1.99.0) and rustup. Uzda does not launch a model provider. `cargo build --release --locked` uses the size-optimized release profile (size optimization, fat LTO, one codegen unit, abort-on-panic, and symbol stripping). Release artifacts built by the release workflow enable static CRT linking for Linux GNU/musl and Windows MSVC where Rust supports it; macOS uses its system runtime libraries. Static CRT does not make every target's operating-system dependencies static.
 
 ```sh
 cargo build --locked

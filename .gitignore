@@ -1,4 +1,5 @@
 /target/
+.wiki-staging/
 .uzda/
 *.log
 __pycache__/

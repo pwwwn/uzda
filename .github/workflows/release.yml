@@ -86,7 +86,14 @@ jobs:
         with:
           key: ${{ matrix.target }}
       - name: Build release binary
-        run: cargo build --release --locked --target ${{ matrix.target }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          rustflags='-C target-feature=+crt-static'
+          if [[ '${{ matrix.target }}' == *apple-darwin ]]; then
+            rustflags=''
+          fi
+          RUSTFLAGS="$rustflags" cargo build --release --locked --target '${{ matrix.target }}'
       - name: Assemble Unix archive
         if: matrix.archive == 'tar.gz'
         shell: bash

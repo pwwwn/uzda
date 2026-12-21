@@ -28,14 +28,9 @@ async-stream = "0.3"
 base64 = "0.23"
 
 [profile.release]
+opt-level = "z"
 lto = "fat"
 codegen-units = 1
-panic = "unwind"
-strip = true
-
-[profile.tiny]
-inherits = "release"
-opt-level = "z"
 panic = "abort"
 strip = "symbols"
 
