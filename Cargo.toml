@@ -1,6 +1,8 @@
 [package]
 name = "uzda"
 version = "0.0.1"
+description = "Agent runtime and harness router with trace recording"
+license = "MIT"
 edition = "2024"
 
 [lib]
