@@ -2778,6 +2778,7 @@ mod protocol_mode_tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn streamable_call_disconnect_cancels_tool_and_removes_partial_trace() {
         let (dir, manifest) = temp_manifest("http://127.0.0.1:9/v1");
