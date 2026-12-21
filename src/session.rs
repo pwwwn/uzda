@@ -1975,7 +1975,8 @@ fn structured_call(e: &Entry) -> Option<(&str, &Value)> {
 
 fn structured_result(e: &Entry) -> Option<(&str, &str)> {
     match e {
-        Entry::Result(ResultRecord::Structured { name, output, .. }) => Some((name, output)),
+        Entry::Result(ResultRecord::Structured { name, output, .. })
+        | Entry::Result(ResultRecord::Status { name, output, .. }) => Some((name, output)),
         _ => None,
     }
 }
@@ -2317,6 +2318,38 @@ mod behavior_tests {
                     .is_some_and(|text| text.contains("first") && text.contains("second"))
         }));
         Ok(())
+    }
+
+    #[tokio::test]
+    async fn status_tool_results_remain_native_in_followup_context() {
+        let s = session().await;
+        let entries = [
+            Entry::User(UserText::Plain("find the value".into())),
+            Entry::Call(CallRecord::Structured {
+                name: "search_docs".into(),
+                args: json!({"query": "retry"}),
+            }),
+            Entry::Result(ResultRecord::Status {
+                name: "search_docs".into(),
+                status: "404".into(),
+                output: "not found".into(),
+            }),
+        ];
+
+        let context = build_context(&entries, &s.harness.stages["a"], None);
+        assert_eq!(context.len(), 4);
+        assert_eq!(context[1]["role"], "user");
+        assert_eq!(context[2]["role"], "assistant");
+        assert_eq!(
+            context[2]["tool_calls"][0]["function"]["name"],
+            "search_docs"
+        );
+        assert_eq!(context[3]["role"], "tool");
+        assert_eq!(context[3]["content"], "not found");
+        assert_eq!(
+            context[3]["tool_call_id"],
+            context[2]["tool_calls"][0]["id"]
+        );
     }
 
     #[tokio::test]
