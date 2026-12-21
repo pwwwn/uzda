@@ -2266,7 +2266,7 @@ mod behavior_tests {
     #[test]
     fn tool_groups_ignore_lifecycle_notes_and_degrade_at_history_boundary() -> anyhow::Result<()> {
         let dir = ManifestFixture::new()?;
-        dir.write("manifest.yaml", "model: {url: 'http://localhost/v1'}\nstages: [{name: full, desc: Full}, {name: brief, desc: Brief, history: brief}]\n")?;
+        dir.write("manifest.yaml", "models: [{name: default, url: 'http://localhost/v1'}]\nstages: [{name: full, desc: Full}, {name: brief, desc: Brief, history: brief}]\n")?;
         let h = crate::harness::compile(&dir.0.join("manifest.yaml"))?;
         let entries = vec![
             Entry::System("start".into()),
@@ -2395,7 +2395,7 @@ mod behavior_tests {
             let (endpoint, received) = crate::netmock::mock_model_raw("data: [DONE]\n\n").await;
             let mode = if replace { "replace" } else { "overlay" };
             fixture.write("request.yaml", &format!(
-                    "model: {{url: {}}}\nmessages:\n  - name: demo\n    val: [{{user: example}}]\nstages:\n  - name: main\n    desc: Main.\n    history: {{use: demo, mode: {mode}}}\n",
+                    "models: [{{name: default, url: {}}}]\nmessages:\n  - name: demo\n    val: [{{user: example}}]\nstages:\n  - name: main\n    desc: Main.\n    history: {{use: demo, mode: {mode}}}\n",
                     endpoint.trim_end_matches("/chat/completions")
                 ))?;
             let harness = crate::harness::compile(&fixture.0.join("request.yaml"))?;
@@ -2447,7 +2447,7 @@ mod behavior_tests {
         ))
         .await;
         fixture.write("manifest.yaml", &format!(
-                "model: {{url: {}}}\nskills:\n  - name: review\n    instr: !file review.md\nbudget: {{turns: 1}}\n",
+                "models: [{{name: default, url: {}}}]\nskills:\n  - name: review\n    instr: !file review.md\nbudget: {{turns: 1}}\n",
                 endpoint.trim_end_matches("/chat/completions")
             ))?;
         fixture.write(
@@ -2776,7 +2776,7 @@ mod behavior_tests {
     fn file_refs_reload_without_rewriting_manifest() -> anyhow::Result<()> {
         let dir = ManifestFixture::new()?;
         let manifest = concat!(
-            "model: {url: 'http://localhost/v1'}\nparams: !include params.yaml\n",
+            "models: [{name: default, url: 'http://localhost/v1'}]\nparams: !include params.yaml\n",
             "prompts: [{name: base, text: !file 'base prompt.yaml'}]\n"
         );
         let path = dir.0.join("manifest.yaml");
@@ -2795,7 +2795,7 @@ mod behavior_tests {
         let literal_manifest = dir.0.join("literal.yaml");
         dir.write(
             "literal.yaml",
-            "model: {url: 'http://localhost/v1'}\nprompts: [{name: base, text: !file literal.txt}]\n",
+            "models: [{name: default, url: 'http://localhost/v1'}]\nprompts: [{name: base, text: !file literal.txt}]\n",
         )?;
         let literal = crate::harness::compile(&literal_manifest)?;
         assert!(
@@ -2837,7 +2837,7 @@ mod behavior_tests {
             for reference in [format!("text: !file {path}"), format!("path: {path}")] {
                 dir.write(
                         "manifest.yaml",
-                        &format!("model: {{url: 'http://localhost/v1'}}\nprompts: [{{name: base, {reference}}}]\n"),
+                        &format!("models: [{{name: default, url: 'http://localhost/v1'}}]\nprompts: [{{name: base, {reference}}}]\n"),
                     )?;
                 let error = crate::harness::compile(&dir.0.join("manifest.yaml"))
                     .err()
@@ -2870,7 +2870,7 @@ mod behavior_tests {
             dir.write("history.yaml", record)?;
             dir.write(
                     "manifest.yaml",
-                    "model: {url: 'http://localhost/v1'}\nmessages: [{name: demo, val: !include history.yaml}]\n",
+                    "models: [{name: default, url: 'http://localhost/v1'}]\nmessages: [{name: demo, val: !include history.yaml}]\n",
                 )?;
             assert!(crate::harness::compile(&dir.0.join("manifest.yaml")).is_err());
         }
@@ -2889,7 +2889,7 @@ mod behavior_tests {
         .await;
         let dir = ManifestFixture::new()?;
         let manifest = format!(
-            "model: {{url: {}}}\ncmds: [{{name: pause, run: 'sleep 10', timeout: 50ms}}]\nbudget: {{turns: 1}}\n",
+            "models: [{{name: default, url: {}}}]\ncmds: [{{name: pause, run: 'sleep 10', timeout: 50ms}}]\nbudget: {{turns: 1}}\n",
             endpoint.trim_end_matches("/chat/completions")
         );
         dir.write("manifest.yaml", &manifest)?;
@@ -2958,7 +2958,7 @@ mod behavior_tests {
         dir.write(
             "manifest.yaml",
             &format!(
-                "model: {{url: {}}}\n",
+                "models: [{{name: default, url: {}}}]\n",
                 endpoint.trim_end_matches("/chat/completions")
             ),
         )?;
@@ -3049,7 +3049,7 @@ mod behavior_tests {
             write(
                 "manifest.yaml",
                 &format!(
-                    "model: {{url: {url}}}\nparams: !include params.yaml\nprompts:\n  - {{name: base, text: !file nested/prompt.md}}\nmessages:\n  - {{name: demo, {source}}}\nskills:\n  - {{name: inspect, instr: !file skill.md}}\ncmds:\n  - {{name: print, run: 'printf {{label}} {{count}}', schema: !include args.yaml}}\nstages:\n  - name: z_first\n    desc: First.\n    prompt: [base]\n    calls: [print]\n    skills: [inspect]\n    history: {{use: {history}, mode: {mode}}}\n  - {{name: a_second, desc: Second.}}\n"
+                    "models: [{{name: default, url: {url}}}]\nparams: !include params.yaml\nprompts:\n  - {{name: base, text: !file nested/prompt.md}}\nmessages:\n  - {{name: demo, {source}}}\nskills:\n  - {{name: inspect, instr: !file skill.md}}\ncmds:\n  - {{name: print, run: 'printf {{label}} {{count}}', schema: !include args.yaml}}\nstages:\n  - name: z_first\n    desc: First.\n    prompt: [base]\n    calls: [print]\n    skills: [inspect]\n    history: {{use: {history}, mode: {mode}}}\n  - {{name: a_second, desc: Second.}}\n"
                 ),
             )?;
             let mut s = session().await;

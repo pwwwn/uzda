@@ -8,8 +8,6 @@ use std::time::Duration;
 #[serde(deny_unknown_fields)]
 pub struct Manifest {
     #[serde(default)]
-    pub model: Option<Model>,
-    #[serde(default)]
     pub prompts: Vec<PromptDef>,
     #[serde(default)]
     pub messages: Vec<MessageDef>,
@@ -20,8 +18,6 @@ pub struct Manifest {
     #[serde(default)]
     pub reqs: Vec<ReqDef>,
 
-    #[serde(default)]
-    pub url: Option<String>,
     #[serde(default)]
     pub models: Vec<ModelProfile>,
     #[serde(default)]
@@ -37,17 +33,6 @@ pub struct Manifest {
 
 fn default_loop_normalization() -> bool {
     true
-}
-
-#[derive(Default, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Model {
-    #[serde(default)]
-    pub url: String,
-    #[serde(default = "default_name")]
-    pub name: String,
-    #[serde(default)]
-    pub reasoning: Option<bool>,
 }
 
 #[derive(Deserialize)]
@@ -160,10 +145,6 @@ impl<'de> Deserialize<'de> for ParamsSpec {
             Repr::Inline(params) => Self::Inline(params),
         })
     }
-}
-
-fn default_name() -> String {
-    "default".to_string()
 }
 
 pub struct PromptDef {

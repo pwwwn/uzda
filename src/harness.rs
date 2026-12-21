@@ -169,31 +169,9 @@ fn build(m: Manifest, dir: PathBuf) -> anyhow::Result<Harness> {
 }
 
 fn build_mode(m: Manifest, dir: PathBuf, allow_missing_provider: bool) -> anyhow::Result<Harness> {
-    let (legacy_url, fallback_id, legacy_reasoning) = match (&m.url, &m.model) {
-        (Some(url), None) => (Some(url.as_str()), "default", None),
-        (None, Some(model)) if m.models.is_empty() => (
-            Some(model.url.as_str()),
-            model.name.as_str(),
-            model.reasoning,
-        ),
-        (None, None) if !m.models.is_empty() => (None, "default", None),
-        (None, Some(_)) => bail!("model: cannot combine with models profiles"),
-        (None, _) if allow_missing_provider && !m.models.is_empty() => (None, "default", None),
-        (None, _) if allow_missing_provider => (Some("http://127.0.0.1:9/v1"), "default", None),
-        (None, _) => bail!("models: missing provider profile URL"),
-        _ => bail!("url: cannot combine with legacy model section"),
-    };
-    if m.url.is_some() {
-        eprintln!("warning: top-level `url` is deprecated; move it to each `models[].url`");
-    }
-    if fallback_id.trim().is_empty() {
-        bail!("model.name: must not be empty");
-    }
-    let legacy_endpoint = legacy_url
-        .map(|url| provider_endpoint(url, "url"))
-        .transpose()?;
-    if m.models.is_empty() && legacy_endpoint.is_none() {
-        bail!("models: missing provider profile URL");
+    let fallback_id = "default";
+    if m.models.is_empty() && !allow_missing_provider {
+        bail!("models: at least one provider profile is required");
     }
     let prompts = uniq(&m.prompts, |p| p.name.as_str(), "prompts")?;
     uniq(&m.messages, |x| x.name.as_str(), "messages")?;
@@ -376,8 +354,7 @@ fn build_mode(m: Manifest, dir: PathBuf, allow_missing_provider: bool) -> anyhow
         &m.stages
     };
 
-    let mut defaults = load_params(m.params.as_ref(), &dir, "params")?;
-    defaults.reasoning = defaults.reasoning.or(legacy_reasoning);
+    let defaults = load_params(m.params.as_ref(), &dir, "params")?;
     uniq(&m.models, |p| p.name.as_str(), "models")?;
     let mut profiles = HashMap::new();
     for profile in &m.models {
@@ -390,7 +367,6 @@ fn build_mode(m: Manifest, dir: PathBuf, allow_missing_provider: bool) -> anyhow
             .as_deref()
             .map(|url| provider_endpoint(url, &format!("models[{}].url", profile.name)))
             .transpose()?
-            .or_else(|| legacy_endpoint.clone())
             .or_else(|| {
                 allow_missing_provider.then(|| "http://127.0.0.1:9/v1/chat/completions".to_owned())
             })
@@ -409,11 +385,7 @@ fn build_mode(m: Manifest, dir: PathBuf, allow_missing_provider: bool) -> anyhow
             let (id, params, endpoint) = &profiles[p.name.as_str()];
             (*id, params, endpoint.as_str())
         })
-        .unwrap_or((
-            fallback_id,
-            &defaults,
-            legacy_endpoint.as_deref().unwrap_or_default(),
-        ));
+        .unwrap_or((fallback_id, &defaults, ""));
 
     let mut stages = HashMap::new();
     for sd in list {
@@ -832,7 +804,7 @@ mod history_tests {
     #[test]
     fn manifest_defaults_and_named_overrides() -> anyhow::Result<()> {
         let minimal = build(
-            serde_saphyr::from_str("model:\n  url: http://localhost/v1\n")?,
+            serde_saphyr::from_str("models: [{name: default, url: http://localhost/v1}]\n")?,
             PathBuf::new(),
         )?;
         assert_eq!(minimal.start, "default");
@@ -847,7 +819,7 @@ mod history_tests {
 
         let h = build(
             serde_saphyr::from_str(
-                "model: {url: 'https://localhost/v1/', name: local, reasoning: false}\nparams: {temperature: 1.5, top_p: 0.5, frequency_penalty: 0.4, seed: -2, max_tokens: 32}\nprompts:\n  - {name: z, text: First prompt.}\n  - {name: a, text: Second prompt., policy: pin}\ncmds:\n  - {name: z, run: 'printf hello'}\n  - {name: a, run: sh, timeout: 500ms, shell: true}\nbudget: {turns: 4, time: 12}\n",
+                "models: [{name: local, url: 'https://localhost/v1/'}]\nparams: {temperature: 1.5, top_p: 0.5, frequency_penalty: 0.4, seed: -2, max_tokens: 32, reasoning: false}\nprompts:\n  - {name: z, text: First prompt.}\n  - {name: a, text: Second prompt., policy: pin}\ncmds:\n  - {name: z, run: 'printf hello'}\n  - {name: a, run: sh, timeout: 500ms, shell: true}\nbudget: {turns: 4, time: 12}\n",
             )?,
             PathBuf::new(),
         )?;
@@ -876,7 +848,7 @@ mod history_tests {
     }
 
     #[test]
-    fn model_profiles_select_provider_urls_and_legacy_url_is_migrated() -> anyhow::Result<()> {
+    fn model_profiles_select_provider_urls() -> anyhow::Result<()> {
         let profiles: Manifest = serde_saphyr::from_str(
             "models:\n  - {name: local, id: local-id, url: http://localhost:8000/v1}\n  - {name: remote, id: remote-id, url: https://example.com/api}\nstages:\n  - {name: start, desc: Start, model: remote}\n  - {name: local_stage, desc: Local, model: local}\n",
         )?;
@@ -896,16 +868,22 @@ mod history_tests {
             "http://localhost:8000/v1/chat/completions"
         );
 
-        let legacy: Manifest = serde_saphyr::from_str(
-            "url: http://localhost:9931/v1\nmodels: [{name: default, id: legacy-id}]\n",
-        )?;
-        let harness = build(legacy, PathBuf::new())?;
-        assert_eq!(
-            harness.endpoint,
-            "http://localhost:9931/v1/chat/completions"
-        );
-
         Ok(())
+    }
+
+    #[test]
+    fn rejects_unreleased_legacy_provider_fields() {
+        for yaml in [
+            "url: http://localhost/v1\nmodels: [{name: default}]",
+            "model: {url: http://localhost/v1}",
+        ] {
+            assert!(
+                serde_saphyr::from_str::<Manifest>(yaml).is_err(),
+                "accepted {yaml}"
+            );
+        }
+        let missing_url: Manifest = serde_saphyr::from_str("models: [{name: default}]").unwrap();
+        assert!(build(missing_url, PathBuf::new()).is_err());
     }
 
     #[test]
@@ -939,7 +917,7 @@ mod history_tests {
                 "params: {frequency_penalty: 2.1}\n",
                 "params.frequency_penalty",
             ),
-            ("  params: {temperature: 0}\n", "unknown field `params`"),
+            ("unknown_field: true\n", "unknown_field"),
             (
                 "messages: [{name: missing, path: no-such-source.yaml}]\n",
                 "messages[missing]",
@@ -980,7 +958,8 @@ mod history_tests {
             ),
             ("budget: {time: forever}\n", "time"),
         ] {
-            let manifest = format!("model:\n  url: http://localhost/v1\n{extra}");
+            let manifest =
+                format!("models: [{{name: default, url: http://localhost/v1}}]\n{extra}");
             let result = serde_saphyr::from_str(&manifest)
                 .map_err(anyhow::Error::from)
                 .and_then(|m| build(m, PathBuf::new()));
@@ -1095,12 +1074,12 @@ mod history_tests {
 #[cfg(test)]
 mod schema_tests {
     use super::*;
-    use crate::manifest::{Limits, Model, ObjectSchema, PromptDef, SkillDef, ToolDef};
+    use crate::manifest::{Limits, ObjectSchema, PromptDef, SkillDef, ToolDef};
 
     #[test]
     fn req_placeholders_are_inferred_as_required_strings_and_validated() -> anyhow::Result<()> {
         let manifest: Manifest = serde_saphyr::from_str(
-            "model:\n  url: http://localhost/v1\nreqs:\n  - name: fetch\n    get: https://example.test/items/{id}?q={query}\n    headers:\n      Authorization: 'Bearer {env:UZDA_REQ_TOKEN}'\nstages:\n  - name: default\n    desc: Fetch an item.\n    calls: [fetch]\n",
+            "models: [{name: default, url: http://localhost/v1}]\nreqs:\n  - name: fetch\n    get: https://example.test/items/{id}?q={query}\n    headers:\n      Authorization: 'Bearer {env:UZDA_REQ_TOKEN}'\nstages:\n  - name: default\n    desc: Fetch an item.\n    calls: [fetch]\n",
         )?;
         let harness = build(manifest, PathBuf::new())?;
         let req = &harness.stages["default"].reqs["fetch"];
@@ -1113,12 +1092,12 @@ mod schema_tests {
         );
 
         let invalid: Manifest = serde_saphyr::from_str(
-            "model:\n  url: http://localhost/v1\nreqs:\n  - name: fetch\n    get: https://example.test/{missing}\n    text: '{env:UZDA_REQ_TOKEN}'\n",
+            "models: [{name: default, url: http://localhost/v1}]\nreqs:\n  - name: fetch\n    get: https://example.test/{missing}\n    text: '{env:UZDA_REQ_TOKEN}'\n",
         )?;
         assert!(build(invalid, PathBuf::new()).is_err());
 
         let invalid: Manifest = serde_saphyr::from_str(
-            "model:\n  url: http://localhost/v1\nreqs:\n  - name: fetch\n    get: https://example.test/{missing}\n    schema:\n      properties:\n        other:\n          type: integer\n",
+            "models: [{name: default, url: http://localhost/v1}]\nreqs:\n  - name: fetch\n    get: https://example.test/{missing}\n    schema:\n      properties:\n        other:\n          type: integer\n",
         )?;
         assert!(build(invalid, PathBuf::new()).is_err());
         Ok(())
@@ -1153,7 +1132,7 @@ mod schema_tests {
     #[test]
     fn finish_can_be_omitted_from_a_text_only_stage() -> anyhow::Result<()> {
         let manifest: Manifest = serde_saphyr::from_str(
-            "model:\n  url: http://localhost/v1\nstages:\n  - name: text\n    desc: Text only.\n  - name: normal\n    desc: Explicit finish.\n    finish: true\n",
+            "models: [{name: default, url: http://localhost/v1}]\nstages:\n  - name: text\n    desc: Text only.\n  - name: normal\n    desc: Explicit finish.\n    finish: true\n",
         )?;
         let harness = build(manifest, PathBuf::new())?;
         assert!(harness.stages["text"].schemas.is_empty());
@@ -1179,13 +1158,12 @@ mod schema_tests {
         std::fs::write(dir.join("p.md"), "You are a test.").unwrap();
         std::fs::write(dir.join("s.md"), "Do the thing.").unwrap();
         let manifest = Manifest {
-            model: Some(Model {
-                url: "http://127.0.0.1:1/v1".into(),
+            models: vec![crate::manifest::ModelProfile {
                 name: "m".into(),
-                reasoning: None,
-            }),
-            url: None,
-            models: vec![],
+                id: None,
+                url: Some("http://127.0.0.1:1/v1".into()),
+                params: None,
+            }],
             prompts: vec![PromptDef {
                 name: "p".into(),
                 path: Some("p.md".into()),

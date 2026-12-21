@@ -527,9 +527,13 @@ mod params_tests {
             ));
             let mut file = std::fs::File::create_new(&path)?;
             let compiled = (|| -> anyhow::Result<Harness> {
-                writeln!(file, "model:\n  url: {url}")?;
                 if let Some(enabled) = enabled {
-                    writeln!(file, "  reasoning: {enabled}")?;
+                    writeln!(
+                        file,
+                        "models: [{{name: default, url: {url}, params: {{reasoning: {enabled}}}}}]"
+                    )?;
+                } else {
+                    writeln!(file, "models: [{{name: default, url: {url}}}]")?;
                 }
                 crate::harness::compile(&path)
             })();

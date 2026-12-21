@@ -530,7 +530,6 @@ async fn serve(
             .route("/", get(api::ui))
             .route("/health", get(|| async { "ok" }))
             .route("/harnesses", get(api::harnesses))
-            .route("/sessions", get(api::sessions))
             .route("/traces", get(api::traces))
             .route("/trace/{id}", get(api::trace_view))
             .route("/dump/{id}", get(api::dump))

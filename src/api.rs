@@ -504,11 +504,6 @@ pub async fn events(
     Ok(sse(channel, q.since, app.shutdown.subscribe()))
 }
 
-pub async fn sessions(State(app): State<App>) -> Json<Value> {
-    let ids: Vec<String> = crate::lock(&app.rig.live).keys().cloned().collect();
-    Json(json!({"active": ids}))
-}
-
 pub async fn harnesses(State(app): State<App>) -> Json<Value> {
     Json(json!({"harnesses": app.harness_names(), "default": app.default}))
 }

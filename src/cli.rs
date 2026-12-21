@@ -2433,7 +2433,7 @@ pub mod chat {
                 std::fs::write(
                     &manifest.0,
                     format!(
-                        "model: {{url: {}}}\n",
+                        "models: [{{name: default, url: {}}}]\n",
                         endpoint.trim_end_matches("/chat/completions")
                     ),
                 )?;
@@ -2915,7 +2915,7 @@ mod benchmark_tests {
         std::fs::write(
             dir.0.join("harness.yaml"),
             format!(
-                "model:\n  url: http://{address}/v1\n  name: benchmark\ncmds:\n  - name: print\n    run: printf tool-output\n    desc: Print a fixed string.\n"
+                "models: [{{name: benchmark, url: http://{address}/v1}}]\ncmds:\n  - name: print\n    run: printf tool-output\n    desc: Print a fixed string.\n"
             ),
         )?;
         async fn sample(
@@ -3046,9 +3046,9 @@ mod benchmark_tests {
         let _cleanup = Cleanup(root.clone());
         fs::write(
             root.join("harness.yaml"),
-            r#"url: http://localhost:9931/v1
-models:
+            r#"models:
   - name: default
+    url: http://localhost:9931/v1
     id: default
     params: {temperature: 0, reasoning: false}
 cmds:
@@ -3238,9 +3238,9 @@ else:
         fs::write(root.join("e2e_tools.py"), helper)?;
         fs::write(
             root.join("harness.yaml"),
-            r#"url: http://localhost:9931/v1
-models:
+            r#"models:
   - name: default
+    url: http://localhost:9931/v1
     id: default
     params: {temperature: 0, reasoning: false}
 cmds:
