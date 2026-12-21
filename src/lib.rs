@@ -506,11 +506,16 @@ async fn serve(path: std::path::PathBuf) -> Result<(), Box<dyn std::error::Error
         routing::{get, post},
     };
     let path = std::fs::canonicalize(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-    let harness = std::sync::Arc::new(harness::compile(&path)?);
-    let app = api::App::build(&path, harness)?;
+    let app = if path.is_dir() {
+        api::App::build_router(&path)?
+    } else {
+        let harness = std::sync::Arc::new(harness::compile(&path)?);
+        api::App::build(&path, harness)?
+    };
     let router = Router::new()
         .route("/", get(api::ui))
         .route("/health", get(|| async { "ok" }))
+        .route("/harnesses", get(api::harnesses))
         .route("/sessions", get(api::sessions))
         .route("/traces", get(api::traces))
         .route("/trace/{id}", get(api::trace_view))

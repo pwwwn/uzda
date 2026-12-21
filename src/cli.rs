@@ -40,7 +40,7 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Command, String>
             .next()
             .map(PathBuf::from)
             .map(Command::Serve)
-            .ok_or_else(|| "serve requires a manifest".to_string());
+            .ok_or_else(|| "serve requires a harness manifest or router directory".to_string());
     }
     if command == "validate" {
         let path = args.next();
@@ -255,7 +255,7 @@ fn chat_and_run_parse_as_separate_commands() -> Result<(), String> {
 }
 
 pub fn help() -> String {
-    "Usage:\n  uzda run [MANIFEST] [--query TEXT]\n  uzda chat [MANIFEST] [--query TEXT] [--resume TRACE_ID] [--text] [--no-color] [--loop-recovery|--no-loop-recovery]\n  uzda validate [MANIFEST]\n  uzda serve MANIFEST\n\nRun reads stdin when --query is omitted with piped input, or set to '-'.\nRun options:\n  -q, --quiet    Hide tool output; keep fatal errors\n  -v, --verbose  Also show stage, call and result events\n  -j, --json     Write the run summary as JSON\n      --script   Read a JSON array of user turns from stdin and keep one session alive\n      --loop-recovery Enable bounded loop recovery (default)\n      --no-loop-recovery Disable automatic loop recovery\nChat options:\n  --no-color     Disable chat colors and Markdown styling\n  --text         Render the reply as plain text\n  --resume ID    Continue an existing trace\n      --loop-recovery Enable bounded loop recovery (default)\n      --no-loop-recovery Disable automatic loop recovery\n\nHTTP dump: GET /dump/{trace_id}?at=N\nChat dump: !dump [PATH]\n".to_string()
+    "Usage:\n  uzda run [MANIFEST] [--query TEXT]\n  uzda chat [MANIFEST] [--query TEXT] [--resume TRACE_ID] [--text] [--no-color] [--loop-recovery|--no-loop-recovery]\n  uzda validate [MANIFEST]\n  uzda serve MANIFEST|HARNESS_DIR\n\nRun reads stdin when --query is omitted with piped input, or set to '-'.\nRun options:\n  -q, --quiet    Hide tool output; keep fatal errors\n  -v, --verbose  Also show stage, call and result events\n  -j, --json     Write the run summary as JSON\n      --script   Read a JSON array of user turns from stdin and keep one session alive\n      --loop-recovery Enable bounded loop recovery (default)\n      --no-loop-recovery Disable automatic loop recovery\nChat options:\n  --no-color     Disable chat colors and Markdown styling\n  --text         Render the reply as plain text\n  --resume ID    Continue an existing trace\n      --loop-recovery Enable bounded loop recovery (default)\n      --no-loop-recovery Disable automatic loop recovery\n\nHTTP dump: GET /dump/{trace_id}?at=N\nChat dump: !dump [PATH]\n".to_string()
 }
 
 pub async fn terminal_turn(

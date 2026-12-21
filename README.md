@@ -22,7 +22,7 @@ The example uses `http://127.0.0.1:9931/v1` and model profile `default`. Change 
 uzda run [MANIFEST] [--query TEXT]
 uzda chat [MANIFEST] [--query TEXT] [--resume TRACE_ID] [--text] [--no-color]
 uzda validate [MANIFEST]
-uzda serve MANIFEST
+uzda serve MANIFEST|HARNESS_DIR
 ```
 
 `run` reads stdin when `--query` is omitted with piped input; pass `-` to read stdin explicitly. It streams reply text to stdout. Text emitted before a later tool call or error is not rolled back, so check the process exit status if you need a complete answer. `--quiet` hides tool output, `--verbose` adds stage/call/result events, and `--json` writes a completion summary instead of streamed answer text. `--script` reads a JSON array of user turns and keeps one session alive. Bounded loop recovery is enabled by default for `run` and `chat`; use `--no-loop-recovery` to disable it.
@@ -129,7 +129,9 @@ If `stages` is omitted, Uzda creates a default stage from the configured prompts
 
 ## HTTP server
 
-`uzda serve MANIFEST` starts the HTTP/SSE API. The server binds to `127.0.0.1:8080` by default. `POST /run` and `POST /run/{id}` return server-sent events; the former starts a trace and the latter resumes one. Events include session start, text deltas, tool calls/results, accepted user messages, errors, and completion. `GET /events/{id}?since=N` follows active-session events; `GET /trace/{id}` reads saved records; `GET /dump/{id}?at=N` reconstructs a request projection; `GET /traces` lists traces; `GET /sessions` lists active sessions; `GET /health` checks availability. `POST /say` queues input and `POST /stop/{id}` requests a stop. Event replay is bounded and available only while a session is active. The API does not include the separate Manezh observer UI.
+`uzda serve HARNESS_DIR` is the default router mode: it registers top-level `*.yaml` and `*.yml` files in the directory, using each filename without extension as the harness name. `GET /harnesses` returns the registered names; there is no implicit default harness in router mode. Create a trace with `POST /run` and JSON `{ "harness": "chat", "query": "Hello" }`; each successful creation returns an SSE stream and records the selected manifest path in that trace. The trace ID is the stable execution resource and the key for subsequent operations. `POST /run/{trace_id}` resumes the trace using its recorded harness; an optional `harness` must match. `GET /trace/{trace_id}` reads saved records and includes the recorded harness. `GET /dump/{trace_id}?at=N` uses that same harness automatically.
+
+For backward compatibility, `uzda serve MANIFEST` still starts the HTTP/SSE API with that one harness as its default. The server binds to `127.0.0.1:8080` by default. `GET /events/{trace_id}?since=N` follows active-trace events; `GET /traces` lists persisted traces; `GET /sessions` is a compatibility view of currently active traces, not a durable resource listing. `GET /health` checks availability. `POST /say` queues input for an active trace and `POST /stop/{trace_id}` requests a stop. Event replay is bounded and available only while a trace is active. The API does not include the separate Manezh observer UI.
 
 | Environment variable | Purpose |
 | --- | --- |
@@ -141,7 +143,7 @@ If `stages` is omitted, Uzda creates a default stage from the configured prompts
 | `UZDA_STATE_DIR` | State root; traces are stored in its `traces/` directory. |
 | `HOME` | Fallback state root: existing `~/.uzda`, otherwise `.uzda` under the current directory. |
 
-The server's host guard accepts localhost names and loopback addresses. Local origins are allowed by default. When `UZDA_TOKEN` is set, use an authenticated client or a trusted proxy. `GET /` serves `ui.html` from the harness directory if that file exists; Uzda does not bundle an observer dashboard.
+The server's host guard accepts localhost names and loopback addresses. Local origins are allowed by default. When `UZDA_TOKEN` is set, use an authenticated client or a trusted proxy. `GET /` serves `ui.html` from the router directory (or the single harness directory) if that file exists; Uzda does not bundle an observer dashboard. In router mode each registered manifest and its includes remain confined by the normal manifest/include validation rules; nested directories are not auto-discovered.
 
 ## Security and limitations
 
@@ -153,7 +155,7 @@ The server's host guard accepts localhost names and loopback addresses. Local or
 
 ## Traces and request inspection
 
-Traces are append-only YAML files at `<state-root>/traces/<id>.yaml` (or under `UZDA_TRACE_DIR`). A new chat trace begins with a YAML comment identifying its harness, followed by manifest metadata including the schema version. Trace entries record user/model messages, reasoning, tool calls/results, stages, and loop-detection events. New completed tool records use the flat `tool`, `args`, `status`, and `output` fields; older nested and `ok`-based tool records remain readable. Tool-result status and output are distinct: status is for system consumers, while output is the model-visible content. Older traces that omit a schema version are read as version 0.
+Traces are append-only YAML files at `<state-root>/traces/<id>.yaml` (or under `UZDA_TRACE_DIR`). A new API trace begins with manifest metadata containing its canonical `harness_file` and schema version; this pins the trace to the harness used to create it. A new chat trace begins with a YAML comment identifying its harness, followed by manifest metadata including the schema version. Trace entries record user/model messages, reasoning, tool calls/results, stages, and loop-detection events. New completed tool records use the flat `tool`, `args`, `status`, and `output` fields; older nested and `ok`-based tool records remain readable. Tool-result status and output are distinct: status is for system consumers, while output is the model-visible content. Older traces that omit a schema version are read as version 0.
 
 Use `/trace/{id}` to inspect saved entries. `GET /dump/{id}?at=N` and chat's `!dump` reconstruct a model request; this is a projection based on the selected harness and trace prefix, not a byte-for-byte capture of an earlier provider request. Keep prompt/include file contents unchanged if you need to reproduce prior context.
 

@@ -35,10 +35,12 @@ pub struct Core {
     rig: Rig,
     starting: Mutex<std::collections::HashSet<String>>,
     pub shutdown: watch::Sender<bool>,
-    pub default: String,
+    pub default: Option<String>,
     pub root: PathBuf,
     pub token: Option<String>,
     pub origin: Option<String>,
+    registry: HashMap<String, PathBuf>,
+    strict_registry: bool,
     pub harnesses: Mutex<HashMap<String, Arc<Harness>>>,
     pub listing: Mutex<Option<Listing>>,
 }
@@ -47,8 +49,66 @@ pub struct Core {
 pub struct App(Arc<Core>);
 
 impl App {
-    #[allow(deprecated)]
     pub fn build(path: &std::path::Path, harness: Arc<Harness>) -> anyhow::Result<Self> {
+        let path = std::fs::canonicalize(path)?;
+        let name = path
+            .file_stem()
+            .and_then(std::ffi::OsStr::to_str)
+            .ok_or_else(|| anyhow::anyhow!("harness manifest needs a UTF-8 file name"))?
+            .to_owned();
+        Self::build_registered(
+            harness.dir.clone(),
+            Some(name.clone()),
+            vec![(name, path, harness)],
+            false,
+        )
+    }
+
+    pub fn build_router(root: &std::path::Path) -> anyhow::Result<Self> {
+        let root = std::fs::canonicalize(root)?;
+        anyhow::ensure!(root.is_dir(), "harness router root must be a directory");
+        let mut paths = std::fs::read_dir(&root)?
+            .filter_map(Result::ok)
+            .map(|entry| entry.path())
+            .filter(|path| {
+                path.extension()
+                    .and_then(std::ffi::OsStr::to_str)
+                    .is_some_and(|extension| matches!(extension, "yaml" | "yml"))
+            })
+            .collect::<Vec<_>>();
+        paths.sort();
+        anyhow::ensure!(
+            !paths.is_empty(),
+            "no YAML harness manifests in {}",
+            root.display()
+        );
+        let mut registered = Vec::with_capacity(paths.len());
+        let mut names = std::collections::HashSet::new();
+        for path in paths {
+            let path = std::fs::canonicalize(path)?;
+            anyhow::ensure!(
+                path.starts_with(&root),
+                "harness manifest symlink escapes router root"
+            );
+            let name = path
+                .file_stem()
+                .and_then(std::ffi::OsStr::to_str)
+                .ok_or_else(|| anyhow::anyhow!("harness manifest needs a UTF-8 file name"))?
+                .to_owned();
+            anyhow::ensure!(names.insert(name.clone()), "duplicate harness name: {name}");
+            let harness = Arc::new(harness::compile(&path)?);
+            registered.push((name, path, harness));
+        }
+        Self::build_registered(root, None, registered, true)
+    }
+
+    #[allow(deprecated)]
+    fn build_registered(
+        root: PathBuf,
+        default: Option<String>,
+        registered: Vec<(String, PathBuf, Arc<Harness>)>,
+        strict_registry: bool,
+    ) -> anyhow::Result<Self> {
         let tls = rustls::ClientConfig::builder_with_provider(Arc::new(
             rustls::crypto::ring::default_provider(),
         ))
@@ -66,8 +126,22 @@ impl App {
             .connect_timeout(CONNECT_TIMEOUT)
             .redirect(reqwest::redirect::Policy::none())
             .build()?;
-        let key = path.display().to_string();
-        let root = harness.dir.clone();
+        let mut registry = HashMap::new();
+        let mut cache = HashMap::new();
+        for (name, path, harness) in registered {
+            let key = path.display().to_string();
+            anyhow::ensure!(
+                registry.insert(name.clone(), path).is_none(),
+                "duplicate harness name: {name}"
+            );
+            cache.insert(key, harness);
+        }
+        if let Some(default) = &default {
+            anyhow::ensure!(
+                registry.contains_key(default),
+                "default harness is not registered"
+            );
+        }
         Ok(Self(Arc::new(Core {
             rig: Rig {
                 http,
@@ -78,13 +152,15 @@ impl App {
             },
             starting: Mutex::new(std::collections::HashSet::new()),
             shutdown: watch::channel(false).0,
-            default: key.clone(),
+            default,
             root,
             token: std::env::var("UZDA_TOKEN").ok().filter(|s| !s.is_empty()),
             origin: std::env::var("UZDA_CORS_ORIGIN")
                 .ok()
                 .filter(|s| !s.is_empty()),
-            harnesses: Mutex::new(HashMap::from([(key, harness)])),
+            registry,
+            strict_registry,
+            harnesses: Mutex::new(cache),
             listing: Mutex::new(None),
         })))
     }
@@ -102,19 +178,55 @@ impl App {
         }
     }
 
-    async fn harness(&self, path: Option<&str>) -> Result<Arc<Harness>, String> {
-        let key = match path {
-            None => self.default.clone(),
-            Some(p) => {
-                let abs = tokio::fs::canonicalize(p)
-                    .await
-                    .map_err(|e| format!("{p}: {e}"))?;
-                if !abs.starts_with(&self.root) {
-                    return Err("harness must live inside the manifest directory".to_string());
-                }
-                abs.display().to_string()
+    fn manifest_path(&self, name: Option<&str>) -> Result<PathBuf, String> {
+        let selected = name
+            .or(self.default.as_deref())
+            .ok_or_else(|| "harness is required; use GET /harnesses".to_string())?;
+        if let Some(path) = self.registry.get(selected) {
+            return Ok(path.clone());
+        }
+        if self.strict_registry {
+            return Err(format!("unknown harness {selected:?}; use GET /harnesses"));
+        }
+        let path = std::fs::canonicalize(selected).map_err(|e| format!("{selected}: {e}"))?;
+        if !path.starts_with(&self.root) {
+            return Err("harness must live inside the manifest directory".to_string());
+        }
+        Ok(path)
+    }
+
+    fn harness_for_trace(&self, path: &str) -> Result<PathBuf, String> {
+        let path = PathBuf::from(path);
+        if !path.is_absolute() || !path.starts_with(&self.root) {
+            return Err("trace harness is outside this router root".to_string());
+        }
+        if self.registry.values().any(|registered| registered == &path) {
+            return Ok(path);
+        }
+        if !self.strict_registry && path.starts_with(&self.root) {
+            return Ok(path);
+        }
+        Err("trace harness is no longer registered".to_string())
+    }
+
+    async fn harness(&self, name: Option<&str>) -> Result<Arc<Harness>, String> {
+        let selected = name
+            .or(self.default.as_deref())
+            .ok_or_else(|| "harness is required; use GET /harnesses".to_string())?;
+        let path = if let Some(path) = self.registry.get(selected) {
+            path.clone()
+        } else {
+            let path = std::fs::canonicalize(selected).map_err(|e| format!("{selected}: {e}"))?;
+            if self.strict_registry && !self.registry.values().any(|registered| registered == &path)
+            {
+                return Err("harness must be registered by this router".to_string());
             }
+            if !path.starts_with(&self.root) {
+                return Err("harness must live inside the manifest directory".to_string());
+            }
+            path
         };
+        let key = path.display().to_string();
         if let Some(h) = crate::lock(&self.harnesses).get(&key) {
             return Ok(h.clone());
         }
@@ -126,6 +238,12 @@ impl App {
         let h = Arc::new(h);
         crate::lock(&self.harnesses).insert(key, h.clone());
         Ok(h)
+    }
+
+    fn harness_names(&self) -> Vec<String> {
+        let mut names = self.registry.keys().cloned().collect::<Vec<_>>();
+        names.sort();
+        names
     }
 }
 
@@ -262,20 +380,48 @@ async fn spawn(app: App, id: Option<String>, req: RunReq) -> fail::Result<Respon
         .map(|id| ResumeGuard::acquire(&app, id))
         .transpose()?;
     let (harness, trace) = if let Some(id) = &id {
-        tokio::try_join!(
-            async {
-                app.harness(req.harness.as_deref())
-                    .await
-                    .map_err(Error::BadRequest)
-            },
-            Trace::open(id.clone()),
-        )?
+        let trace = Trace::open(id.clone()).await?;
+        let stored = trace.entries.iter().find_map(|entry| match entry {
+            trace::Entry::Meta { harness_file, .. } => Some(harness_file.clone()),
+            _ => None,
+        });
+        let path = if let Some(stored) = stored.as_deref() {
+            let stored_path = app.harness_for_trace(stored).map_err(Error::BadRequest)?;
+            if let Some(requested) = req.harness.as_deref() {
+                let requested_path = app
+                    .manifest_path(Some(requested))
+                    .map_err(Error::BadRequest)?;
+                if requested_path != stored_path {
+                    return Err(Error::BadRequest(
+                        "resume harness must match the trace harness".into(),
+                    ));
+                }
+            }
+            Some(stored_path.display().to_string())
+        } else {
+            req.harness.clone()
+        };
+        let harness = app
+            .harness(path.as_deref())
+            .await
+            .map_err(Error::BadRequest)?;
+        (harness, trace)
     } else {
         let harness = app
             .harness(req.harness.as_deref())
             .await
             .map_err(Error::BadRequest)?;
-        (harness, Trace::create().await?)
+        let mut trace = Trace::create().await?;
+        let path = app
+            .manifest_path(req.harness.as_deref())
+            .map_err(Error::BadRequest)?;
+        trace
+            .push(trace::Entry::Meta {
+                harness_file: path.display().to_string(),
+                schema_version: 2,
+            })
+            .await?;
+        (harness, trace)
     };
     let id = trace.id.clone();
     let session = Session::new(app.rig.clone(), harness, trace, req.query, req.hitch)?;
@@ -347,6 +493,10 @@ pub async fn sessions(State(app): State<App>) -> Json<Value> {
     Json(json!({"active": ids}))
 }
 
+pub async fn harnesses(State(app): State<App>) -> Json<Value> {
+    Json(json!({"harnesses": app.harness_names(), "default": app.default}))
+}
+
 pub async fn traces(State(app): State<App>) -> Json<Value> {
     if let Some(c) = crate::lock(&app.listing).as_ref()
         && c.at.elapsed() < LISTING_TTL
@@ -393,12 +543,18 @@ pub async fn trace_view(
     Query(q): Query<Tail>,
 ) -> fail::Result<Json<Value>> {
     let mut entries = trace::read_entries(&id.0).await?;
+    let harness = entries.iter().find_map(|entry| match entry {
+        trace::Entry::Meta { harness_file, .. } => Some(harness_file.clone()),
+        _ => None,
+    });
     if let Some(n) = q.tail
         && entries.len() > n
     {
         entries = entries.split_off(entries.len() - n);
     }
-    Ok(Json(json!({"id": id.0, "entries": entries})))
+    Ok(Json(
+        json!({"id": id.0, "harness": harness, "entries": entries}),
+    ))
 }
 
 pub async fn dump(
@@ -406,12 +562,31 @@ pub async fn dump(
     UrlPath(id): UrlPath<TraceId>,
     Query(q): Query<DumpQuery>,
 ) -> fail::Result<Json<Value>> {
-    let (harness, entries) = tokio::join!(
-        app.harness(q.harness.as_deref()),
-        trace::read_entries(&id.0)
-    );
-    let harness = harness.map_err(Error::BadRequest)?;
-    let mut entries = entries?;
+    let mut entries = trace::read_entries(&id.0).await?;
+    let stored = entries.iter().find_map(|entry| match entry {
+        trace::Entry::Meta { harness_file, .. } => Some(harness_file.clone()),
+        _ => None,
+    });
+    let selected = if let Some(stored) = stored.as_deref() {
+        let stored_path = app.harness_for_trace(stored).map_err(Error::BadRequest)?;
+        if let Some(requested) = q.harness.as_deref() {
+            let requested_path = app
+                .manifest_path(Some(requested))
+                .map_err(Error::BadRequest)?;
+            if requested_path != stored_path {
+                return Err(Error::BadRequest(
+                    "dump harness must match the trace harness".into(),
+                ));
+            }
+        }
+        Some(stored_path.display().to_string())
+    } else {
+        q.harness.clone()
+    };
+    let harness = app
+        .harness(selected.as_deref())
+        .await
+        .map_err(Error::BadRequest)?;
     if let Some(at) = q.at {
         if at > entries.len() {
             return Err(Error::BadRequest(format!(
@@ -702,7 +877,37 @@ pub async fn guard(State(app): State<App>, req: Request, next: Next) -> Response
 }
 #[cfg(test)]
 mod cors_tests {
-    use super::{host_allowed, local_origin};
+    use super::{App, host_allowed, local_origin};
+
+    #[test]
+    fn router_registers_only_top_level_yaml_manifests() {
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("uzda-router-{}-{nonce}", std::process::id()));
+        std::fs::create_dir_all(root.join("nested")).unwrap();
+        let source =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/chat/harness.yaml");
+        std::fs::copy(source, root.join("alpha.yaml")).unwrap();
+        std::fs::copy(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/chat/harness.yaml"),
+            root.join("nested/ignored.yaml"),
+        )
+        .unwrap();
+        let app = App::build_router(&root).unwrap();
+        assert_eq!(app.harness_names(), ["alpha"]);
+        assert!(app.default.is_none());
+        let manifest = app.manifest_path(Some("alpha")).unwrap();
+        assert_eq!(
+            app.harness_for_trace(&manifest.display().to_string())
+                .unwrap(),
+            manifest
+        );
+        assert!(app.manifest_path(None).is_err());
+        assert!(app.manifest_path(Some("nested/ignored.yaml")).is_err());
+        std::fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn host_check_ignores_case() {
