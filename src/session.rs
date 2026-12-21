@@ -1907,7 +1907,9 @@ fn build_selected_context(
             Entry::Stage(_)
             | Entry::Reasoning(_)
             | Entry::Detection { .. }
-            | Entry::Meta { .. } => {}
+            | Entry::Meta { .. }
+            | Entry::ProxyRequest(_)
+            | Entry::ProxyResponse(_) => {}
             Entry::User(_) | Entry::Result(_) => b.text("user", &entry.text()),
             Entry::System(text) => {
                 if let Some(note) = ModelNote::from_system(text) {

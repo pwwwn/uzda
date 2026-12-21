@@ -2,7 +2,10 @@ use std::env;
 use std::path::PathBuf;
 
 pub enum Command {
-    Serve(PathBuf),
+    Serve {
+        path: PathBuf,
+        mode: ServeMode,
+    },
     Run {
         manifest: Option<PathBuf>,
         query: Vec<String>,
@@ -24,6 +27,13 @@ pub enum Command {
     Help,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ServeMode {
+    Api,
+    Mcp,
+    Passthrough,
+}
+
 pub fn parse() -> Result<Command, String> {
     parse_args(env::args().skip(1))
 }
@@ -36,10 +46,26 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Command, String>
         return Ok(Command::Help);
     }
     if command == "serve" {
-        return args
-            .next()
-            .map(PathBuf::from)
-            .map(Command::Serve)
+        let mut mode = ServeMode::Api;
+        let mut path = None;
+        for arg in args {
+            match arg.as_str() {
+                "--mcp" if mode == ServeMode::Api => mode = ServeMode::Mcp,
+                "--passthrough" if mode == ServeMode::Api => mode = ServeMode::Passthrough,
+                "--mcp" | "--passthrough" => {
+                    return Err("serve modes are mutually exclusive".into());
+                }
+                "-h" | "--help" => return Ok(Command::Help),
+                _ if path.is_none() => path = Some(PathBuf::from(arg)),
+                _ => {
+                    return Err(
+                        "usage: uzda serve [--mcp|--passthrough] MANIFEST|HARNESS_DIR".into(),
+                    );
+                }
+            }
+        }
+        return path
+            .map(|path| Command::Serve { path, mode })
             .ok_or_else(|| "serve requires a harness manifest or router directory".to_string());
     }
     if command == "validate" {
@@ -249,13 +275,22 @@ fn chat_and_run_parse_as_separate_commands() -> Result<(), String> {
             ..
         })
     ));
+    assert!(matches!(
+        parse(&["serve", "--mcp", "examples"]),
+        Ok(Command::Serve { mode: ServeMode::Mcp, path }) if path == std::path::Path::new("examples")
+    ));
+    assert!(matches!(
+        parse(&["serve", "--passthrough", "examples"]),
+        Ok(Command::Serve { mode: ServeMode::Passthrough, path }) if path == std::path::Path::new("examples")
+    ));
+    assert!(parse(&["serve", "--mcp", "--passthrough", "examples"]).is_err());
     assert!(parse(&["chat", "--json"]).is_err());
     assert!(parse(&["run", "--no-color"]).is_err());
     Ok(())
 }
 
 pub fn help() -> String {
-    "Usage:\n  uzda run [MANIFEST] [--query TEXT]\n  uzda chat [MANIFEST] [--query TEXT] [--resume TRACE_ID] [--text] [--no-color] [--loop-recovery|--no-loop-recovery]\n  uzda validate [MANIFEST]\n  uzda serve MANIFEST|HARNESS_DIR\n\nRun reads stdin when --query is omitted with piped input, or set to '-'.\nRun options:\n  -q, --quiet    Hide tool output; keep fatal errors\n  -v, --verbose  Also show stage, call and result events\n  -j, --json     Write the run summary as JSON\n      --script   Read a JSON array of user turns from stdin and keep one session alive\n      --loop-recovery Enable bounded loop recovery (default)\n      --no-loop-recovery Disable automatic loop recovery\nChat options:\n  --no-color     Disable chat colors and Markdown styling\n  --text         Render the reply as plain text\n  --resume ID    Continue an existing trace\n      --loop-recovery Enable bounded loop recovery (default)\n      --no-loop-recovery Disable automatic loop recovery\n\nHTTP dump: GET /dump/{trace_id}?at=N\nChat dump: !dump [PATH]\n".to_string()
+    "Usage:\n  uzda run [MANIFEST] [--query TEXT]\n  uzda chat [MANIFEST] [--query TEXT] [--resume TRACE_ID] [--text] [--no-color] [--loop-recovery|--no-loop-recovery]\n  uzda validate [MANIFEST]\n  uzda serve [--mcp|--passthrough] MANIFEST|HARNESS_DIR\n\nServe modes:\n  --mcp          Expose harness tools at POST /mcp (JSON-RPC 2.0)\n  --passthrough  Proxy OpenAI Chat Completions at /v1/chat/completions\n\nRun reads stdin when --query is omitted with piped input, or set to '-'.\nRun options:\n  -q, --quiet    Hide tool output; keep fatal errors\n  -v, --verbose  Also show stage, call and result events\n  -j, --json     Write the run summary as JSON\n      --script   Read a JSON array of user turns from stdin and keep one session alive\n      --loop-recovery Enable bounded loop recovery (default)\n      --no-loop-recovery Disable automatic loop recovery\nChat options:\n  --no-color     Disable chat colors and Markdown styling\n  --text         Render the reply as plain text\n  --resume ID    Continue an existing trace\n      --loop-recovery Enable bounded loop recovery (default)\n      --no-loop-recovery Disable automatic loop recovery\n\nHTTP dump: GET /dump/{trace_id}?at=N\nChat dump: !dump [PATH]\n".to_string()
 }
 
 pub async fn terminal_turn(

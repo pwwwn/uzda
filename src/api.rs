@@ -6,6 +6,7 @@ use crate::trace::{self, Trace, TraceId};
 use async_stream::stream;
 use axum::{
     Json,
+    body::Body,
     extract::{Path as UrlPath, Query, Request, State},
     http::{HeaderMap, HeaderValue, StatusCode},
     middleware::Next,
@@ -24,7 +25,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Instant, UNIX_EPOCH};
 use tokio::sync::broadcast::error::RecvError;
 use tokio::sync::{Semaphore, watch};
-use tokio_stream::Stream;
+use tokio_stream::{Stream, StreamExt};
 
 pub struct Listing {
     at: Instant,
@@ -65,6 +66,17 @@ impl App {
     }
 
     pub fn build_router(root: &std::path::Path) -> anyhow::Result<Self> {
+        Self::build_router_mode(root, false)
+    }
+
+    pub fn build_mcp_router(root: &std::path::Path) -> anyhow::Result<Self> {
+        Self::build_router_mode(root, true)
+    }
+
+    fn build_router_mode(
+        root: &std::path::Path,
+        allow_missing_provider: bool,
+    ) -> anyhow::Result<Self> {
         let root = std::fs::canonicalize(root)?;
         anyhow::ensure!(root.is_dir(), "harness router root must be a directory");
         let mut paths = std::fs::read_dir(&root)?
@@ -96,7 +108,11 @@ impl App {
                 .ok_or_else(|| anyhow::anyhow!("harness manifest needs a UTF-8 file name"))?
                 .to_owned();
             anyhow::ensure!(names.insert(name.clone()), "duplicate harness name: {name}");
-            let harness = Arc::new(harness::compile(&path)?);
+            let harness = Arc::new(if allow_missing_provider {
+                harness::compile_for_mcp(&path)?
+            } else {
+                harness::compile(&path)?
+            });
             registered.push((name, path, harness));
         }
         Self::build_registered(root, None, registered, true)
@@ -497,6 +513,449 @@ pub async fn harnesses(State(app): State<App>) -> Json<Value> {
     Json(json!({"harnesses": app.harness_names(), "default": app.default}))
 }
 
+const MAX_PROXY_BODY: usize = 4 * 1024 * 1024;
+
+fn trace_meta(path: &std::path::Path) -> trace::Entry {
+    trace::Entry::Meta {
+        harness_file: path.display().to_string(),
+        schema_version: 2,
+    }
+}
+
+fn sanitize_proxy_value(value: &mut Value) {
+    match value {
+        Value::Object(fields) => {
+            fields.retain(|key, _| {
+                let key = key.to_ascii_lowercase();
+                let normalized = key
+                    .chars()
+                    .filter(char::is_ascii_alphanumeric)
+                    .collect::<String>();
+                ![
+                    "apikey",
+                    "authorization",
+                    "token",
+                    "secret",
+                    "password",
+                    "credential",
+                ]
+                .iter()
+                .any(|sensitive| normalized.contains(sensitive))
+            });
+            for value in fields.values_mut() {
+                sanitize_proxy_value(value);
+            }
+        }
+        Value::Array(values) => values.iter_mut().for_each(sanitize_proxy_value),
+        _ => {}
+    }
+}
+
+pub fn mcp_router(app: App) -> axum::Router {
+    use axum::routing::post;
+    axum::Router::new()
+        .route("/mcp", post(mcp))
+        .layer(axum::extract::DefaultBodyLimit::max(MAX_PROXY_BODY))
+        .layer(axum::middleware::from_fn_with_state(app.clone(), guard))
+        .with_state(app)
+}
+
+#[derive(Deserialize)]
+struct McpRequest {
+    jsonrpc: String,
+    id: Option<Value>,
+    method: String,
+    #[serde(default)]
+    params: Value,
+}
+
+async fn mcp(
+    State(app): State<App>,
+    headers: HeaderMap,
+    Json(mut request): Json<McpRequest>,
+) -> Response {
+    if let Some(name) = headers
+        .get("x-uzda-harness")
+        .and_then(|value| value.to_str().ok())
+        && let Some(params) = request.params.as_object_mut()
+    {
+        params
+            .entry("harness")
+            .or_insert_with(|| Value::String(name.to_owned()));
+    }
+    let id = request.id.clone();
+    let result = async {
+        if request.jsonrpc != "2.0" {
+            return Err((-32600, "jsonrpc must be 2.0".to_string()));
+        }
+        match request.method.as_str() {
+            "initialize" => Ok(json!({
+                "protocolVersion": request.params.get("protocolVersion").and_then(Value::as_str).unwrap_or("2024-11-05"),
+                "capabilities": {"tools": {"listChanged": false}},
+                "serverInfo": {"name": "uzda", "version": env!("CARGO_PKG_VERSION")}
+            })),
+            "notifications/initialized" => Ok(Value::Null),
+            "ping" => Ok(json!({})),
+            "tools/list" => {
+                let selected = request.params.get("harness").and_then(Value::as_str);
+                let harness = app.harness(selected).await.map_err(|e| (-32000, e))?;
+                let mut discovered = std::collections::BTreeMap::new();
+                let mut stage_names = harness.stages.keys().collect::<Vec<_>>();
+                stage_names.sort();
+                for stage_name in stage_names {
+                    let stage = &harness.stages[stage_name];
+                    for schema in &stage.schemas {
+                        let Some(function) = schema.get("function") else { continue };
+                        let Some(name) = function.get("name").and_then(Value::as_str) else { continue };
+                        if !harness.stages.values().any(|candidate| candidate.tools.contains_key(name) || candidate.reqs.contains_key(name) || candidate.skills.contains_key(name)) {
+                            continue;
+                        }
+                        discovered.entry(name.to_owned()).or_insert_with(|| json!({
+                            "name": name,
+                            "description": function.get("description").cloned().unwrap_or(Value::String(String::new())),
+                            "inputSchema": function.get("parameters").cloned().unwrap_or(json!({"type":"object"}))
+                        }));
+                    }
+                }
+                Ok(json!({"tools": discovered.into_values().collect::<Vec<_>>() }))
+            }
+            "tools/call" => mcp_call(&app, &request.params).await,
+            _ => Err((-32601, format!("method not found: {}", request.method))),
+        }
+    }.await;
+    if id.is_none() {
+        return StatusCode::ACCEPTED.into_response();
+    }
+    let body = match result {
+        Ok(result) => json!({"jsonrpc":"2.0", "id":id, "result":result}),
+        Err((code, message)) => {
+            json!({"jsonrpc":"2.0", "id":id, "error":{"code":code,"message":message}})
+        }
+    };
+    (
+        [(axum::http::header::CONTENT_TYPE, "application/json")],
+        Json(body),
+    )
+        .into_response()
+}
+
+async fn mcp_call(app: &App, params: &Value) -> Result<Value, (i32, String)> {
+    let harness_name = params.get("harness").and_then(Value::as_str);
+    let harness = app.harness(harness_name).await.map_err(|e| (-32000, e))?;
+    let name = params
+        .get("name")
+        .and_then(Value::as_str)
+        .ok_or((-32602, "tools/call requires name".into()))?;
+    if !harness.stages.values().any(|stage| {
+        stage.tools.contains_key(name)
+            || stage.reqs.contains_key(name)
+            || stage.skills.contains_key(name)
+    }) {
+        return Err((-32602, format!("unknown tool {name:?}")));
+    }
+    let args = match params.get("arguments") {
+        None | Some(Value::Null) => Default::default(),
+        Some(Value::Object(args)) => args.clone(),
+        Some(_) => return Err((-32602, "tools/call arguments must be an object".into())),
+    };
+    let mut stage_names = harness.stages.keys().collect::<Vec<_>>();
+    stage_names.sort();
+    let default_stage = stage_names
+        .into_iter()
+        .find(|stage_name| {
+            let stage = &harness.stages[*stage_name];
+            stage.tools.contains_key(name)
+                || stage.reqs.contains_key(name)
+                || stage.skills.contains_key(name)
+        })
+        .cloned()
+        .unwrap_or_else(|| harness.start.clone());
+    let stage_name = params
+        .get("stage")
+        .and_then(Value::as_str)
+        .unwrap_or(&default_stage)
+        .to_owned();
+    let manifest = app.manifest_path(harness_name).map_err(|e| (-32000, e))?;
+    let mut trace = Trace::create()
+        .await
+        .map_err(|e| (-32000, format!("{e:?}")))?;
+    trace
+        .push(trace_meta(&manifest))
+        .await
+        .map_err(|e| (-32000, e.to_string()))?;
+    trace
+        .push(trace::Entry::Call(trace::CallRecord::Structured {
+            name: name.to_owned(),
+            args: Value::Object(args.clone()),
+        }))
+        .await
+        .map_err(|e| (-32000, e.to_string()))?;
+    let call = crate::exec::Call {
+        name: name.to_owned(),
+        args: args.clone(),
+        trace_args: Value::Object(args.clone()),
+        err: None,
+    };
+    let outcome = crate::exec::execute(
+        app.rig.tool_gate.clone(),
+        harness.clone(),
+        app.rig.req_http.clone(),
+        stage_name,
+        call,
+        None,
+    )
+    .await;
+
+    trace
+        .push(trace::Entry::Result(trace::ResultRecord::from_status(
+            name.to_owned(),
+            outcome.status.clone(),
+            outcome.text.clone(),
+        )))
+        .await
+        .map_err(|e| (-32000, e.to_string()))?;
+    let is_error = matches!(
+        outcome.status.as_str(),
+        "warn" | "timeout" | "dns_error" | "not_json" | "redirect_blocked" | "rows_not_array"
+    ) || outcome
+        .status
+        .parse::<u16>()
+        .is_ok_and(|code| (1..100).contains(&code));
+    Ok(
+        json!({"content":[{"type":"text","text":outcome.text}], "isError":is_error, "_meta":{"trace_id":trace.id}}),
+    )
+}
+
+pub fn passthrough_router(app: App) -> axum::Router {
+    use axum::routing::get;
+    use axum::routing::post;
+    axum::Router::new()
+        .route("/v1/chat/completions", post(passthrough))
+        .route("/v1/models", get(passthrough_models))
+        .layer(axum::extract::DefaultBodyLimit::max(MAX_PROXY_BODY))
+        .layer(axum::middleware::from_fn_with_state(app.clone(), guard))
+        .with_state(app)
+}
+
+async fn passthrough_models(State(app): State<App>, headers: HeaderMap) -> Response {
+    let selected = headers
+        .get("x-uzda-harness")
+        .and_then(|value| value.to_str().ok());
+    if let Some(name) = selected {
+        let harness = match app.harness(Some(name)).await {
+            Ok(harness) => harness,
+            Err(error) => return (StatusCode::BAD_REQUEST, error).into_response(),
+        };
+        let mut ids = harness
+            .stages
+            .values()
+            .filter_map(|stage| stage.model.clone())
+            .collect::<Vec<_>>();
+        ids.sort();
+        ids.dedup();
+        return Json(json!({"object":"list", "data":ids.into_iter().map(|id| json!({"id":id,"object":"model","created":0,"owned_by":"uzda"})).collect::<Vec<_>>() })).into_response();
+    }
+    let mut models = Vec::new();
+    for name in app.harness_names() {
+        if let Ok(harness) = app.harness(Some(&name)).await {
+            for id in harness
+                .stages
+                .values()
+                .filter_map(|stage| stage.model.as_ref())
+            {
+                models.push(json!({"id":id,"object":"model","created":0,"owned_by":name}));
+            }
+        }
+    }
+    models.sort_by(|a, b| a["id"].as_str().cmp(&b["id"].as_str()));
+    models.dedup_by(|a, b| a["id"] == b["id"] && a["owned_by"] == b["owned_by"]);
+    Json(json!({"object":"list", "data":models})).into_response()
+}
+
+async fn passthrough(
+    State(app): State<App>,
+    headers: HeaderMap,
+    body: axum::body::Bytes,
+) -> Response {
+    if let Some(content_length) = headers
+        .get(axum::http::header::CONTENT_LENGTH)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.parse::<usize>().ok())
+        && content_length > MAX_PROXY_BODY
+    {
+        return StatusCode::PAYLOAD_TOO_LARGE.into_response();
+    }
+    if body.len() > MAX_PROXY_BODY {
+        return StatusCode::PAYLOAD_TOO_LARGE.into_response();
+    }
+    let mut request_value: Value = match serde_json::from_slice(&body) {
+        Ok(value) => value,
+        Err(_) => return StatusCode::BAD_REQUEST.into_response(),
+    };
+    let stream_response = request_value
+        .get("stream")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    if !request_value.is_object() {
+        return StatusCode::BAD_REQUEST.into_response();
+    }
+    let harness_name = headers
+        .get("x-uzda-harness")
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_owned)
+        .or_else(|| {
+            request_value
+                .get("harness")
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+        });
+    if let Some(object) = request_value.as_object_mut() {
+        object.remove("harness");
+    }
+    let harness = match app.harness(harness_name.as_deref()).await {
+        Ok(harness) => harness,
+        Err(error) => return (StatusCode::BAD_REQUEST, error).into_response(),
+    };
+    let requested_model = request_value.get("model").and_then(Value::as_str);
+    let mut stage_names = harness.stages.keys().collect::<Vec<_>>();
+    stage_names.sort();
+    let stage = requested_model
+        .and_then(|model| {
+            stage_names.iter().find_map(|name| {
+                let stage = &harness.stages[*name];
+                (stage.model.as_deref() == Some(model)).then_some(stage)
+            })
+        })
+        .unwrap_or(&harness.stages[&harness.start]);
+    let manifest = match app.manifest_path(harness_name.as_deref()) {
+        Ok(path) => path,
+        Err(error) => return (StatusCode::BAD_REQUEST, error).into_response(),
+    };
+    let endpoint = stage.endpoint.clone();
+    let mut safe_request = request_value.clone();
+    sanitize_proxy_value(&mut safe_request);
+    let mut trace = match Trace::create().await {
+        Ok(trace) => trace,
+        Err(error) => {
+            return (StatusCode::INTERNAL_SERVER_ERROR, format!("{error:?}")).into_response();
+        }
+    };
+    let serialized_request = safe_request.to_string();
+    let trace_request = if serialized_request.len() <= 512 * 1024 {
+        safe_request
+    } else {
+        json!({"truncated": true, "bytes": serialized_request.len()})
+    };
+    if trace.push(trace_meta(&manifest)).await.is_err()
+        || trace
+            .push(trace::Entry::ProxyRequest(trace_request))
+            .await
+            .is_err()
+    {
+        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    }
+    let mut request = app
+        .rig
+        .req_http
+        .post(endpoint)
+        .bearer_auth(&harness.key)
+        .json(&request_value);
+    if let Some(value) = headers.get("accept") {
+        request = request.header(axum::http::header::ACCEPT, value);
+    } else if stream_response {
+        request = request.header(axum::http::header::ACCEPT, "text/event-stream");
+    }
+    for name in ["openai-organization", "openai-project"] {
+        if let Some(value) = headers.get(name) {
+            request = request.header(name, value);
+        }
+    }
+    let upstream = match request.send().await {
+        Ok(response) => response,
+        Err(_error) => {
+            let _ = trace
+                .push(trace::Entry::ProxyResponse(
+                    json!({"error":"upstream connection failed"}),
+                ))
+                .await;
+            return (StatusCode::BAD_GATEWAY, "upstream connection failed").into_response();
+        }
+    };
+    let status = upstream.status();
+
+    let response_headers = upstream.headers().clone();
+    let response_is_sse = response_headers
+        .get(axum::http::header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|value| value.starts_with("text/event-stream"));
+    let trace_id = trace.id.clone();
+    let stream = async_stream::stream! {
+        let mut upstream = upstream.bytes_stream();
+        let mut index = 0usize;
+        let mut captured = 0usize;
+        let mut capture_enabled = true;
+        while let Some(chunk) = upstream.next().await {
+            match chunk {
+                Ok(bytes) => {
+                    if capture_enabled && captured < 2 * 1024 * 1024 {
+                        let keep = bytes.len().min(2 * 1024 * 1024 - captured);
+                        let mut chunk_record = json!({
+                            "chunk": index,
+                            "bytes_hex": bytes[..keep].iter().map(|byte| format!("{byte:02x}")).collect::<String>(),
+                        });
+                        if !response_is_sse {
+                            chunk_record["data"] = json!(String::from_utf8_lossy(&bytes[..keep]));
+                        }
+                        if trace.push(trace::Entry::ProxyResponse(chunk_record)).await.is_err() {
+                            capture_enabled = false;
+                        } else {
+                            index += 1;
+                        }
+                        captured += keep;
+                        if keep < bytes.len() {
+                            capture_enabled = false;
+                            let _ = trace.push(trace::Entry::System("passthrough response capture limit reached".into())).await;
+                        }
+                    }
+                    yield Ok::<_, std::io::Error>(bytes);
+                }
+                Err(_error) => {
+                    if capture_enabled {
+                        let _ = trace.push(trace::Entry::ProxyResponse(json!({"error":"upstream stream failed"}))).await;
+                    }
+                    yield Err(std::io::Error::other("upstream stream failed"));
+                    break;
+                }
+            }
+        }
+        if capture_enabled {
+            let _ = trace.push(trace::Entry::ProxyResponse(json!({"status":status.as_u16(), "complete":true}))).await;
+        }
+    };
+    let mut response = Response::new(Body::from_stream(stream));
+    *response.status_mut() = status;
+    for (name, value) in &response_headers {
+        if !matches!(
+            name.as_str(),
+            "connection"
+                | "keep-alive"
+                | "proxy-authenticate"
+                | "proxy-authorization"
+                | "te"
+                | "trailer"
+                | "transfer-encoding"
+                | "upgrade"
+                | "content-length"
+        ) {
+            response.headers_mut().insert(name, value.clone());
+        }
+    }
+    if let Ok(value) = HeaderValue::from_str(&trace_id) {
+        response.headers_mut().insert("x-uzda-trace-id", value);
+    }
+    response
+}
+
 pub async fn traces(State(app): State<App>) -> Json<Value> {
     if let Some(c) = crate::lock(&app.listing).as_ref()
         && c.at.elapsed() < LISTING_TTL
@@ -646,6 +1105,142 @@ fn local_origin(origin: &str) -> bool {
     matches!(url.scheme(), "http" | "https")
         && matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"))
         && url.origin().ascii_serialization() == origin
+}
+
+#[cfg(test)]
+mod protocol_mode_tests {
+    use super::*;
+    use axum::routing::post;
+
+    fn temp_manifest(provider: &str) -> (std::path::PathBuf, std::path::PathBuf) {
+        let dir = std::env::temp_dir().join(format!(
+            "uzda-protocol-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let manifest = dir.join("harness.yaml");
+        std::fs::write(&manifest, format!(
+            "models:\n  - name: default\n    url: {provider}\n    id: test-model\nstages:\n  - name: work\n    desc: Test stage.\n"
+        )).unwrap();
+        (dir, manifest)
+    }
+
+    async fn response_json(response: Response) -> Value {
+        let bytes = axum::body::to_bytes(response.into_body(), 1024 * 1024)
+            .await
+            .unwrap();
+        serde_json::from_slice(&bytes).unwrap()
+    }
+
+    #[tokio::test]
+    async fn mcp_initialize_tools_list_and_call_create_trace() {
+        let (dir, manifest) = temp_manifest("http://127.0.0.1:9/v1");
+        std::fs::write(&manifest, "cmds:\n  - name: echo\n    run: echo {args}\nstages:\n  - name: work\n    desc: Test stage.\n    calls: [echo]\n").unwrap();
+        let app = App::build_mcp_router(&dir).unwrap();
+        let initialized = mcp(
+            State(app.clone()),
+            HeaderMap::new(),
+            Json(McpRequest {
+                jsonrpc: "2.0".into(),
+                id: Some(json!(1)),
+                method: "initialize".into(),
+                params: json!({}),
+            }),
+        )
+        .await;
+        let initialized = response_json(initialized).await;
+        assert_eq!(initialized["result"]["serverInfo"]["name"], "uzda");
+        assert!(initialized["result"]["capabilities"]["tools"].is_object());
+
+        let models = passthrough_models(State(app.clone()), HeaderMap::new()).await;
+        assert_eq!(response_json(models).await["data"][0]["id"], "default");
+
+        let listed = mcp(
+            State(app.clone()),
+            HeaderMap::new(),
+            Json(McpRequest {
+                jsonrpc: "2.0".into(),
+                id: Some(json!(2)),
+                method: "tools/list".into(),
+                params: json!({"harness":"harness"}),
+            }),
+        )
+        .await;
+        let listed = response_json(listed).await;
+        assert_eq!(listed["result"]["tools"][0]["name"], "echo");
+
+        let called = mcp(
+            State(app),
+            HeaderMap::new(),
+            Json(McpRequest {
+                jsonrpc: "2.0".into(),
+                id: Some(json!(3)),
+                method: "tools/call".into(),
+                params: json!({"harness":"harness","name":"echo","arguments":{"args":"hello"}}),
+            }),
+        )
+        .await;
+        let called = response_json(called).await;
+        let id = called["result"]["_meta"]["trace_id"].as_str().unwrap();
+        let entries = trace::read_entries(id).await.unwrap();
+        assert!(
+            entries
+                .iter()
+                .any(|entry| matches!(entry, trace::Entry::Result(_)))
+        );
+        tokio::fs::remove_file(trace::trace_path(id).unwrap())
+            .await
+            .unwrap();
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn passthrough_streams_provider_bytes_and_records_request_and_response() {
+        let provider = axum::Router::new().route(
+            "/v1/chat/completions",
+            post(|| async {
+                (
+                    [(axum::http::header::CONTENT_TYPE, "text/event-stream")],
+                    "data: {\"choices\":[{\"delta\":{\"content\":\"hello\"}}]}\n\ndata: [DONE]\n\n",
+                )
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = format!("http://{}/v1", listener.local_addr().unwrap());
+        let provider_task =
+            tokio::spawn(async move { axum::serve(listener, provider).await.unwrap() });
+        let (dir, manifest) = temp_manifest(&endpoint);
+        let app = App::build(&manifest, Arc::new(harness::compile(&manifest).unwrap())).unwrap();
+        let response = passthrough(
+            State(app),
+            HeaderMap::new(),
+            axum::body::Bytes::from_static(br#"{"model":"test-model","messages":[{"role":"user","content":"hello"}],"stream":true,"api_key":"do-not-trace"}"#),
+        ).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(response.headers()["content-type"], "text/event-stream");
+        let id = response.headers()["x-uzda-trace-id"]
+            .to_str()
+            .unwrap()
+            .to_owned();
+        let bytes = axum::body::to_bytes(response.into_body(), 1024 * 1024)
+            .await
+            .unwrap();
+        assert!(String::from_utf8_lossy(&bytes).contains("[DONE]"));
+        let entries = trace::read_entries(&id).await.unwrap();
+        assert!(
+            matches!(&entries[1], trace::Entry::ProxyRequest(value) if value.get("api_key").is_none())
+        );
+        assert!(entries.iter().any(|entry| matches!(entry, trace::Entry::ProxyResponse(value) if value.get("bytes_hex").is_some())));
+        tokio::fs::remove_file(trace::trace_path(id.as_str()).unwrap())
+            .await
+            .unwrap();
+        std::fs::remove_dir_all(dir).unwrap();
+        provider_task.abort();
+    }
 }
 
 #[cfg(test)]

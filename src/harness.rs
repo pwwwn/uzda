@@ -129,6 +129,14 @@ const ANSWER_RULE: &str = "Send the final answer as plain text.";
 const FACTS_RULE: &str = "Report only what tools actually returned; never invent output.";
 
 pub fn compile(path: &Path) -> anyhow::Result<Harness> {
+    compile_for_mode(path, false)
+}
+
+pub fn compile_for_mcp(path: &Path) -> anyhow::Result<Harness> {
+    compile_for_mode(path, true)
+}
+
+fn compile_for_mode(path: &Path, allow_missing_provider: bool) -> anyhow::Result<Harness> {
     let file = std::fs::canonicalize(path).with_context(|| path.display().to_string())?;
     let dir = file
         .parent()
@@ -137,7 +145,7 @@ pub fn compile(path: &Path) -> anyhow::Result<Harness> {
     let text = crate::include::read(&file, crate::budget::MAX_INCLUDES)?;
     let m = crate::include::parse_manifest(&text, &dir, &file)
         .with_context(|| file.display().to_string())?;
-    build(m, dir).with_context(|| file.display().to_string())
+    build_mode(m, dir, allow_missing_provider).with_context(|| file.display().to_string())
 }
 
 fn provider_endpoint(url: &str, label: &str) -> anyhow::Result<String> {
@@ -155,7 +163,12 @@ fn provider_endpoint(url: &str, label: &str) -> anyhow::Result<String> {
     ))
 }
 
+#[cfg(test)]
 fn build(m: Manifest, dir: PathBuf) -> anyhow::Result<Harness> {
+    build_mode(m, dir, false)
+}
+
+fn build_mode(m: Manifest, dir: PathBuf, allow_missing_provider: bool) -> anyhow::Result<Harness> {
     let (legacy_url, fallback_id, legacy_reasoning) = match (&m.url, &m.model) {
         (Some(url), None) => (Some(url.as_str()), "default", None),
         (None, Some(model)) if m.models.is_empty() => (
@@ -165,6 +178,8 @@ fn build(m: Manifest, dir: PathBuf) -> anyhow::Result<Harness> {
         ),
         (None, None) if !m.models.is_empty() => (None, "default", None),
         (None, Some(_)) => bail!("model: cannot combine with models profiles"),
+        (None, _) if allow_missing_provider && !m.models.is_empty() => (None, "default", None),
+        (None, _) if allow_missing_provider => (Some("http://127.0.0.1:9/v1"), "default", None),
         (None, _) => bail!("models: missing provider profile URL"),
         _ => bail!("url: cannot combine with legacy model section"),
     };
@@ -376,6 +391,9 @@ fn build(m: Manifest, dir: PathBuf) -> anyhow::Result<Harness> {
             .map(|url| provider_endpoint(url, &format!("models[{}].url", profile.name)))
             .transpose()?
             .or_else(|| legacy_endpoint.clone())
+            .or_else(|| {
+                allow_missing_provider.then(|| "http://127.0.0.1:9/v1/chat/completions".to_owned())
+            })
             .with_context(|| format!("models[{}].url: missing provider base URL", profile.name))?;
         let label = format!("models[{}].params", profile.name);
         let params = load_params(profile.params.as_ref(), &dir, &label)?;

@@ -71,10 +71,10 @@ pub fn run_cli_entry() -> Result<(), Box<dyn std::error::Error>> {
             write_stdout(cli::help().as_bytes())?;
             Ok(())
         }
-        Ok(cli::Command::Serve(path)) => tokio::runtime::Builder::new_multi_thread()
+        Ok(cli::Command::Serve { path, mode }) => tokio::runtime::Builder::new_multi_thread()
             .enable_all()
             .build()?
-            .block_on(serve(path)),
+            .block_on(serve(path, mode)),
         Ok(cli::Command::Validate(path)) => {
             match manifest(path).and_then(|path| {
                 harness::compile(&path)
@@ -500,33 +500,47 @@ async fn run_cli(
     Ok(())
 }
 
-async fn serve(path: std::path::PathBuf) -> Result<(), Box<dyn std::error::Error>> {
+async fn serve(
+    path: std::path::PathBuf,
+    mode: cli::ServeMode,
+) -> Result<(), Box<dyn std::error::Error>> {
     use axum::{
         Router, middleware,
         routing::{get, post},
     };
     let path = std::fs::canonicalize(&path).map_err(|e| format!("{}: {e}", path.display()))?;
     let app = if path.is_dir() {
-        api::App::build_router(&path)?
+        match mode {
+            cli::ServeMode::Mcp => api::App::build_mcp_router(&path)?,
+            _ => api::App::build_router(&path)?,
+        }
     } else {
-        let harness = std::sync::Arc::new(harness::compile(&path)?);
+        let harness = std::sync::Arc::new(if mode == cli::ServeMode::Mcp {
+            harness::compile_for_mcp(&path)?
+        } else {
+            harness::compile(&path)?
+        });
         api::App::build(&path, harness)?
     };
-    let router = Router::new()
-        .route("/", get(api::ui))
-        .route("/health", get(|| async { "ok" }))
-        .route("/harnesses", get(api::harnesses))
-        .route("/sessions", get(api::sessions))
-        .route("/traces", get(api::traces))
-        .route("/trace/{id}", get(api::trace_view))
-        .route("/dump/{id}", get(api::dump))
-        .route("/events/{id}", get(api::events))
-        .route("/run", post(api::run))
-        .route("/run/{id}", post(api::resume))
-        .route("/say", post(api::say))
-        .route("/stop/{id}", post(api::stop))
-        .layer(middleware::from_fn_with_state(app.clone(), api::guard))
-        .with_state(app.clone());
+    let router = match mode {
+        cli::ServeMode::Api => Router::new()
+            .route("/", get(api::ui))
+            .route("/health", get(|| async { "ok" }))
+            .route("/harnesses", get(api::harnesses))
+            .route("/sessions", get(api::sessions))
+            .route("/traces", get(api::traces))
+            .route("/trace/{id}", get(api::trace_view))
+            .route("/dump/{id}", get(api::dump))
+            .route("/events/{id}", get(api::events))
+            .route("/run", post(api::run))
+            .route("/run/{id}", post(api::resume))
+            .route("/say", post(api::say))
+            .route("/stop/{id}", post(api::stop))
+            .layer(middleware::from_fn_with_state(app.clone(), api::guard))
+            .with_state(app.clone()),
+        cli::ServeMode::Mcp => api::mcp_router(app.clone()),
+        cli::ServeMode::Passthrough => api::passthrough_router(app.clone()),
+    };
     let addr = std::env::var("UZDA_ADDR").unwrap_or_else(|_| "127.0.0.1:8080".to_string());
     let listener = tokio::net::TcpListener::bind(&addr).await?;
     #[cfg(unix)]

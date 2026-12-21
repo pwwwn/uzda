@@ -20,6 +20,10 @@ pub enum Entry {
         reason: String,
         detector_lag: usize,
     },
+    #[serde(rename = "proxy_request")]
+    ProxyRequest(serde_json::Value),
+    #[serde(rename = "proxy_response")]
+    ProxyResponse(serde_json::Value),
     Meta {
         harness_file: String,
         #[serde(default)]
@@ -136,8 +140,8 @@ impl StoredStatus {
     }
 
     fn validate(&self) -> Result<(), String> {
-        if let Self::Text(status) = self {
-            if !matches!(
+        if let Self::Text(status) = self
+            && !matches!(
                 status.as_str(),
                 "ok" | "warn"
                     | "timeout"
@@ -145,11 +149,11 @@ impl StoredStatus {
                     | "dns_error"
                     | "redirect_blocked"
                     | "rows_not_array"
-            ) && status.parse::<u16>().is_err()
-                && status.parse::<i32>().is_err()
-            {
-                return Err(format!("invalid tool status {status:?}"));
-            }
+            )
+            && status.parse::<u16>().is_err()
+            && status.parse::<i32>().is_err()
+        {
+            return Err(format!("invalid tool status {status:?}"));
         }
         Ok(())
     }
@@ -462,6 +466,7 @@ impl Entry {
                 Cow::Owned(format!("{name}({args})"))
             }
             Self::Detection { reason, .. } => Cow::Borrowed(reason),
+            Self::ProxyRequest(value) | Self::ProxyResponse(value) => Cow::Owned(value.to_string()),
         }
     }
 
@@ -522,6 +527,18 @@ impl Entry {
                 "- detection:\n    reason: {}\n    detector_lag: {detector_lag}",
                 yaml::scalar(reason, 6)
             ),
+            Self::ProxyRequest(value) => {
+                format!(
+                    "- proxy_request: {}",
+                    yaml::escape_separators(&value.to_string())
+                )
+            }
+            Self::ProxyResponse(value) => {
+                format!(
+                    "- proxy_response: {}",
+                    yaml::escape_separators(&value.to_string())
+                )
+            }
             Self::Meta {
                 harness_file,
                 schema_version,
@@ -553,6 +570,8 @@ impl Palette {
             Entry::Detection { .. } => ("- detection:", "35"),
             Entry::Reasoning(_) => ("- reasoning:", "35"),
             Entry::Meta { .. } => ("- meta:", "35"),
+            Entry::ProxyRequest(_) => ("- proxy_request:", "33"),
+            Entry::ProxyResponse(_) => ("- proxy_response:", "33"),
         };
         if self.0
             && let Some(body) = record.strip_prefix(key)
@@ -609,6 +628,8 @@ impl Palette {
             Entry::Stage(_) => "- stage:",
             Entry::Detection { .. } => "- detection:",
             Entry::Meta { .. } => "- meta:",
+            Entry::ProxyRequest(_) => "- proxy_request:",
+            Entry::ProxyResponse(_) => "- proxy_response:",
         };
         let records = record.trim_start_matches('\n');
         let Some(body) = records.strip_prefix(key) else {
@@ -623,6 +644,7 @@ impl Palette {
             | Entry::Stage(_)
             | Entry::Detection { .. }
             | Entry::Meta { .. } => "35",
+            Entry::ProxyRequest(_) | Entry::ProxyResponse(_) => "33",
             Entry::Call(_) | Entry::Result(_) => "33",
         };
         self.label(key, color, &mut out)?;
@@ -752,6 +774,7 @@ pub fn render(
                 Entry::Detection { .. } => ("Detection", "1;35"),
                 Entry::Reasoning(_) => ("Reasoning", "1;35"),
                 Entry::Meta { .. } => ("Metadata", "1;35"),
+                Entry::ProxyRequest(_) | Entry::ProxyResponse(_) => ("Proxy", "1;33"),
             };
             palette.label(&format!("## {role}"), style, &mut out)?;
             writeln!(out, "\n")?;
@@ -1287,8 +1310,9 @@ pub struct Trace {
 }
 
 // The separator belongs to the following record, not to model text.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Default)]
 enum StreamedKind {
+    #[default]
     Model,
     Reasoning,
 }
@@ -1326,12 +1350,6 @@ pub struct ModelScalar {
     line_start: bool,
     separator: bool,
     buffer: String,
-}
-
-impl Default for StreamedKind {
-    fn default() -> Self {
-        Self::Model
-    }
 }
 
 impl ModelScalar {
