@@ -226,12 +226,21 @@ pub fn tool_yaml<S: StatusValue>(
     };
     let args = yaml::escape_separators(&args_value.to_string());
     let status = status.status_value();
-    let status = if matches!(status, "ok" | "warn" | "timeout" | "not_json" | "dns_error") {
-        status.to_owned()
-    } else {
-        yaml::quote(status)
-    };
-    let _ = writeln!(record, "{pad}args: {args}\n{pad}status: {status}");
+    match status {
+        "ok" | "0" => {
+            let _ = writeln!(record, "{pad}args: {args}\n{pad}ok: true");
+        }
+        "warn" => {
+            let _ = writeln!(record, "{pad}args: {args}\n{pad}ok: false");
+        }
+        status => {
+            let _ = writeln!(
+                record,
+                "{pad}args: {args}\n{pad}status: {}",
+                yaml::quote(status)
+            );
+        }
+    }
 
     if batch > 1 {
         let _ = writeln!(record, "{pad}batch: {batch}");
@@ -1007,15 +1016,15 @@ mod record_tests {
         let out = String::from_utf8_lossy(&out);
         assert!(out.starts_with(concat!(
             "- tool: run\n  args: {\"args\":\"ls\"}\n",
-            "  status: ok\n  batch: 2\n  output: |\n    first\n    second\n"
+            "  ok: true\n  batch: 2\n  output: |\n    first\n    second\n"
         )));
         let raw: Vec<serde_json::Value> =
             serde_saphyr::from_str(&out).map_err(std::io::Error::other)?;
         assert_eq!(raw.len(), 2);
         assert_eq!(raw[0]["tool"], "run");
         assert_eq!(raw[0]["args"], json!({"args": "ls"}));
-        assert_eq!(raw[0]["status"], "ok");
-        assert!(raw[0].get("ok").is_none());
+        assert_eq!(raw[0]["ok"], true);
+        assert!(raw[0].get("status").is_none());
         assert_eq!(raw[0]["output"], "first\nsecond\n");
         assert_eq!(parse_records(&out), Ok(entries));
         assert_eq!(
@@ -1071,20 +1080,59 @@ mod record_tests {
 
     #[test]
     fn command_args_round_trip_without_nested_args() -> anyhow::Result<()> {
-        let command = "  printf one\nprintf two";
-        let args = json!({"args": command});
-        let line = tool_yaml("run", &args, true, "ok", 0);
+        let line = tool_yaml(
+            "read",
+            &json!({"path": "notes.txt"}),
+            true,
+            "First line\nSecond line\n",
+            0,
+        );
+        assert_eq!(
+            line,
+            concat!(
+                "- tool: read\n",
+                "  args: {\"path\":\"notes.txt\"}\n",
+                "  ok: true\n",
+                "  output: |\n",
+                "    First line\n",
+                "    Second line\n",
+            )
+        );
         let raw: Vec<serde_json::Value> = serde_saphyr::from_str(&line)?;
-        assert_eq!(raw[0]["args"], json!({"args": command}));
-        assert_eq!(raw[0]["status"], "ok");
+        assert_eq!(raw[0]["args"], json!({"path": "notes.txt"}));
+        assert_eq!(raw[0]["ok"], true);
         assert_eq!(
             parse_records(&line),
-            Ok(vec![call("run", args), result("run")])
+            Ok(vec![
+                call("read", json!({"path": "notes.txt"})),
+                Entry::Result(ResultRecord::Structured {
+                    name: "read".into(),
+                    ok: true,
+                    output: "First line\nSecond line\n".into(),
+                }),
+            ])
         );
+        let command = "  printf one\nprintf two";
+        let args = json!({"args": command});
+        let command_yaml = tool_yaml("run", &args, true, "done", 0);
+        let raw: Vec<serde_json::Value> = serde_saphyr::from_str(&command_yaml)?;
+        assert_eq!(raw[0]["args"], args);
+        assert_eq!(
+            parse_records(&command_yaml),
+            Ok(vec![
+                call("run", args),
+                Entry::Result(ResultRecord::Structured {
+                    name: "run".into(),
+                    ok: true,
+                    output: "done".into(),
+                }),
+            ])
+        );
+
         let invalid = json!("invalid arguments");
         let line = tool_yaml("run", &invalid, false, "invalid", 0);
         let raw: Vec<serde_json::Value> = serde_saphyr::from_str(&line)?;
-        assert_eq!(raw[0]["status"], "warn");
+        assert_eq!(raw[0]["ok"], false);
         assert_eq!(
             parse_records(&line).map(|entries| entries[0].clone()),
             Ok(call("run", json!({"raw": invalid})))

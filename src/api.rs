@@ -1112,13 +1112,7 @@ async fn streamable_call(app: &App, params: &Value) -> Result<Value, (i32, Strin
         .push(trace_meta(&manifest))
         .await
         .map_err(|e| (-32000, e.to_string()))?;
-    trace
-        .push(trace::Entry::Call(trace::CallRecord::Structured {
-            name: name.to_owned(),
-            args: Value::Object(args.clone()),
-        }))
-        .await
-        .map_err(|e| (-32000, e.to_string()))?;
+    let trace_args = Value::Object(args.clone());
     let call = crate::exec::Call {
         name: name.to_owned(),
         args: args.clone(),
@@ -1134,14 +1128,22 @@ async fn streamable_call(app: &App, params: &Value) -> Result<Value, (i32, Strin
         None,
     )
     .await;
+    let record = trace::tool_yaml(name, &trace_args, outcome.status.as_str(), &outcome.text, 0);
     trace
-        .push(trace::Entry::Result(trace::ResultRecord::from_status(
+        .append(record)
+        .await
+        .map_err(|e| (-32000, e.to_string()))?;
+    trace.entries.extend([
+        trace::Entry::Call(trace::CallRecord::Structured {
+            name: name.to_owned(),
+            args: trace_args,
+        }),
+        trace::Entry::Result(trace::ResultRecord::from_status(
             name.to_owned(),
             outcome.status.clone(),
             outcome.text.clone(),
-        )))
-        .await
-        .map_err(|e| (-32000, e.to_string()))?;
+        )),
+    ]);
     cleanup.committed = true;
     let is_error = is_transport_error(&outcome.status);
     Ok(json!({
@@ -2466,6 +2468,20 @@ mod protocol_mode_tests {
                 .iter()
                 .any(|entry| matches!(entry, trace::Entry::Result(_)))
         );
+        let saved = tokio::fs::read_to_string(trace::trace_path(id).unwrap())
+            .await
+            .unwrap();
+        assert!(
+            saved.contains("- tool: echo\n  args: {\"args\":\"hello\"}\n  ok: true\n  output:")
+        );
+        assert!(entries.iter().any(|entry| matches!(
+            entry,
+            trace::Entry::Result(trace::ResultRecord::Structured {
+                name,
+                ok: true,
+                output,
+            }) if name == "echo" && output.trim() == "hello"
+        )));
         tokio::fs::remove_file(trace::trace_path(id).unwrap())
             .await
             .unwrap();
