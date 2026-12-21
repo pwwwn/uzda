@@ -1,8 +1,8 @@
 # Changelog
 
-All notable changes to Uzda are documented here. Version 0.0.1 is the planned initial release; earlier repository history was pre-release development.
+All notable changes to Uzda are documented here. Earlier repository history was pre-release development.
 
-## [0.0.1] - Unreleased
+## [0.0.1] - 2026-12-21
 
 Initial release baseline.
 
