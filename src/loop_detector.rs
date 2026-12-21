@@ -192,7 +192,7 @@ impl Detector {
                     recovery_noise: true,
                 });
             }
-            if self.normalized_chars % 16 == 0
+            if self.normalized_chars.is_multiple_of(16)
                 && let Some(evidence) = self.detect_previous_answer(previous_answers)
             {
                 return Some(evidence);
@@ -326,6 +326,30 @@ impl Detector {
             .get(index - first)
             .filter(|entry| entry.index == index)
     }
+}
+
+#[cfg(test)]
+pub(crate) fn mixed_script_noise() -> String {
+    let alphabets = [
+        "abcdefghijklmnopqrstuvwxyz".chars().collect::<Vec<_>>(),
+        "αβγδεζηθικλμνξοπρστυφχψω".chars().collect::<Vec<_>>(),
+        "абвгдеёжзийклмнопрстуфхцчшщъыьэюя"
+            .chars()
+            .collect::<Vec<_>>(),
+        "あいうえおかきくけこさしすせそたちつてとなにぬねのはひふへほ"
+            .chars()
+            .collect::<Vec<_>>(),
+    ];
+    let mut seed = 0x9e3779b97f4a7c15u64;
+    (0..320)
+        .map(|_| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            let script = seed as usize % alphabets.len();
+            alphabets[script][(seed >> 16) as usize % alphabets[script].len()]
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -506,7 +530,7 @@ mod tests {
 
     #[test]
     fn recovery_corruption_is_not_misreported_as_a_periodic_cycle() {
-        let text = "latin abc 日本語 한국어 こんにちは 안녕 ".repeat(12);
+        let text = super::mixed_script_noise();
         let mut detector = Detector::default();
         let evidence = detector
             .push_with_previous(&text, 0, &[], true)

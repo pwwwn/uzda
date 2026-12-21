@@ -1600,16 +1600,26 @@ pub mod chat {
         }
     }
 
+    pub struct Options {
+        pub color: bool,
+        pub text: bool,
+        pub loop_recovery: bool,
+        pub trace_comment: String,
+    }
+
     pub async fn run(
         rig: Rig,
         harness: Arc<crate::harness::Harness>,
         mut trace: Option<Trace>,
         mut initial: Option<String>,
-        color: bool,
-        text: bool,
-        loop_recovery: bool,
-        trace_comment: String,
+        options: Options,
     ) -> anyhow::Result<i32> {
+        let Options {
+            color,
+            text,
+            loop_recovery,
+            trace_comment,
+        } = options;
         let mut interrupt = signal(SignalKind::interrupt())?;
         let mut terminate = signal(SignalKind::terminate())?;
         let mut resize = signal(SignalKind::window_change())?;

@@ -530,7 +530,7 @@ impl Req {
             .map_err(|e| ("warn".into(), e.to_string()))?;
         let (mut url, headers, body) = built;
         let initial = Url::parse(&url).map_err(|e| ("warn".into(), e.to_string()))?;
-        let initial_host = initial.host_str().unwrap_or_default().to_ascii_lowercase();
+        let initial_origin = initial.origin();
         let started = std::time::Instant::now();
         for redirect in 0..=3 {
             let remaining = self.timeout.saturating_sub(started.elapsed());
@@ -570,7 +570,7 @@ impl Req {
                     .url()
                     .join(location)
                     .map_err(|e| ("redirect_blocked".into(), e.to_string()))?;
-                if next.host_str().unwrap_or_default().to_ascii_lowercase() != initial_host {
+                if next.origin() != initial_origin {
                     return Err((
                         "redirect_blocked".into(),
                         "cross-origin redirect blocked".into(),
@@ -1028,10 +1028,7 @@ pub(crate) mod tests {
             get(|| async {
                 (
                     StatusCode::FOUND,
-                    [(
-                        LOCATION,
-                        HeaderValue::from_static("http://example.invalid/"),
-                    )],
+                    [(LOCATION, HeaderValue::from_static("http://127.0.0.1:9/"))],
                 )
             }),
         );

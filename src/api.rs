@@ -1096,9 +1096,6 @@ fn host_allowed(host: &str) -> bool {
 }
 
 fn local_origin(origin: &str) -> bool {
-    if origin == "null" {
-        return true;
-    }
     let Ok(url) = reqwest::Url::parse(origin) else {
         return false;
     };
@@ -1516,7 +1513,6 @@ mod cors_tests {
     #[test]
     fn local_origins_only() {
         for origin in [
-            "null",
             "http://localhost:3000",
             "http://127.0.0.1:8080",
             "http://[::1]:3000",
@@ -1524,6 +1520,7 @@ mod cors_tests {
             assert!(local_origin(origin), "{origin}");
         }
         for origin in [
+            "null",
             "https://localhost.evil.example",
             "http://127.0.0.1.evil.example",
             "https://example.com",

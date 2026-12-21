@@ -338,10 +338,12 @@ async fn chat_cli(
             harness,
             trace,
             initial,
-            color,
-            text,
-            loop_recovery,
-            trace_comment,
+            cli::chat::Options {
+                color,
+                text,
+                loop_recovery,
+                trace_comment,
+            },
         )
         .await?;
         if code != 0 {
@@ -438,13 +440,14 @@ async fn run_cli(
         .stop_handle()
         .ok_or_else(|| "run is not registered".to_string())?;
     let text = (!json).then(session::TextStream::default);
-    let turn: std::pin::Pin<
+    type Turn = std::pin::Pin<
         Box<
             dyn std::future::Future<
                     Output = Result<(session::RunResult, trace::Trace), tokio::task::JoinError>,
                 >,
         >,
-    > = if let Some(turns) = script_turns {
+    >;
+    let turn: Turn = if let Some(turns) = script_turns {
         Box::pin(async move {
             Ok(session
                 .run_script_with_trace(turns.into_iter().collect())
@@ -543,6 +546,10 @@ async fn serve(
     };
     let addr = std::env::var("UZDA_ADDR").unwrap_or_else(|_| "127.0.0.1:8080".to_string());
     let listener = tokio::net::TcpListener::bind(&addr).await?;
+    let bound = listener.local_addr()?;
+    if !bound.ip().is_loopback() {
+        return Err(format!("Uzda only binds to a loopback address; refusing {bound}").into());
+    }
     #[cfg(unix)]
     let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
     println!("uzda -> {addr}");
