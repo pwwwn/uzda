@@ -96,13 +96,13 @@ These items are not implied by the inbound server and are not described here as 
 
 ## Verification and release gates
 
-Verified in the previous audit context, but **not rerun as part of this documentation pass**:
+Current source validation on Linux x86_64:
 
-- 15 MCP unit tests passed.
-- A loopback smoke test exercised discovery/initialize, `tools/list`, `echo`, and trace creation for Streamable HTTP, stateless JSON-RPC HTTP, and legacy HTTP+SSE.
-- These checks do not prove real Zed integration, network-disconnect behavior, or conformance with the official MCP test suite.
+- `cargo test --workspace --locked`: 162 passed, 4 ignored.
+- The test suite includes protocol-mode coverage for stdio, Streamable HTTP, stateless JSON-RPC HTTP, and HTTP+SSE, including a tool call that verifies its flat trace record on disk.
+- These checks do not prove real Zed integration, network-disconnect behavior beyond covered tests, or conformance with the official MCP test suite.
 
-Current working-tree validation must be rerun before release. The previous full workspace test run failed on six tests: `file_refs_reject_invalid_targets`, `file_refs_reload_without_rewriting_manifest`, `http_dump_reproduces_planning_request_at_trace_prefix`, `message_sources_reach_the_model_request`, `tool_groups_ignore_lifecycle_notes_and_degrade_at_history_boundary`, and `snapshot_matches_provider_request_bytes`. No clean baseline was captured before uncommitted changes, so this audit does not label those failures pre-existing.
+Cross-platform workflow validation and clean tagged-checkout results remain outstanding.
 
 Release gates for this area:
 
@@ -113,4 +113,4 @@ Release gates for this area:
 5. Audit authentication, Origin handling, request bounds, tool authorization, and trace secrecy per transport.
 6. Decide which of the four transports are supported release interfaces and document their distinct protocol/version behavior.
 
-The prior Rust test failures and the lack of a real client/conformance test are confirmed release blockers for a broad release claim. The status of Ryskat, Zhereb, Manezh/Sedlo, and cross-repository release readiness was not verified in this repository audit.
+The lack of a real client/conformance test remains a release gate for any broad MCP compatibility claim. The status of Ryskat, Zhereb, Manezh/Sedlo, and cross-repository release readiness is outside this repository audit.

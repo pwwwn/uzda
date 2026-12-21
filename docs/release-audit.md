@@ -36,7 +36,7 @@ Do not claim broad MCP compliance or Zed compatibility until those gates are run
 - The transports have distinct endpoints and protocol behavior; none should be documented as an alias of another.
 - The current Streamable HTTP implementation advertises `2026-07-28`, uses stateless POST, and returns request-scoped SSE for tool calls.
 - MCP can load a harness with no model provider URL. Its catalog exposes executable local commands/requests when unambiguous, stage-transfer tools, and not skills.
-- New tool results use flat `tool`, `args`, `status`, and `output` trace fields; legacy `ok` values are accepted during trace reading.
+- Completed tool results use flat `tool`, `args`, result metadata, and `output` trace fields. Ordinary command results use boolean `ok`; HTTP and transport/projection outcomes use string `status`. Legacy nested tool records remain readable.
 - Detection trace entries contain a structured reason and `detector_lag`.
 - `reqs` implements native HTTP with restricted environment substitution and bounded response handling.
 - The manifest and trace are separate contracts: tolerance for older trace records does not imply manifest migration support.
@@ -92,7 +92,7 @@ On the current working tree:
 - Ryskat: 36 tests passed; pipeline end-to-end: 14 tests passed.
 - Zhereb: 16 tests passed.
 - Manezh builds; no tests are defined.
-- `cargo build --release --locked` and `cargo package --locked --list --allow-dirty` passed on Linux x86_64. Cross-target builds, `.deb`/`.rpm` creation, and clean-install tests have not yet run.
+- `cargo build --release --locked` and `cargo package --locked --list --allow-dirty` passed on Linux x86_64. A Linux x86_64 GNU `.tar.gz` archive was assembled locally; its SHA-256 was verified, and the packaged binary version and example validation were checked. Cross-target builds, `.deb`/`.rpm` creation, and clean package-install tests have not yet run.
 - No release tag was created and no release was published.
 
 Before publishing the draft, require successful GitHub Actions runs for every target in `.github/workflows/release.yml`, inspect the generated SBOM/dependency notices if added, install/test Linux packages in clean containers, test Windows archives on a clean Windows runner, verify all SHA-256 files, and complete the MCP compatibility/security review. Only report a gate as passing when its command was run on the exact tagged source and its successful result was observed.

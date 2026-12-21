@@ -8,7 +8,7 @@ The project is pre-release. The documented interfaces describe the current sourc
 
 ## Install
 
-Release artifacts will be available on the [GitHub Releases page](https://github.com/pwwwn/uzda/releases) after the first release is published. The current release workflow is configured to build the following targets:
+Published binaries and packages are distributed through the [GitHub Releases page](https://github.com/pwwwn/uzda/releases). The release workflow is configured to build the following targets:
 
 - Debian and Ubuntu: `.deb` package for x86_64 or aarch64.
 - Fedora, RHEL, and compatible systems: `.rpm` package for x86_64 or aarch64.
@@ -55,7 +55,7 @@ Tool results are written in a flat trace form. The legacy `ok` representation re
   output: Not found
 ```
 
-`status` is system metadata; the model receives `output`. HTTP error responses and nonzero command exit codes are completed tool results, not transport failures. Transport and projection errors use statuses such as `timeout`, `dns_error`, `not_json`, `redirect_blocked`, or `rows_not_array`. Other completed results may use the HTTP status or command exit code as a string.
+`ok` and `status` are system metadata; the model receives `output`. HTTP error responses and nonzero command exit codes are completed tool results, not transport failures. HTTP status codes and transport/projection errors use string statuses such as `"404"`, `timeout`, `dns_error`, `not_json`, `redirect_blocked`, or `rows_not_array`. A successful command with exit code zero is written as `ok: true`.
 
 ## Harness manifest
 
@@ -193,7 +193,7 @@ HTTP MCP modes bind to loopback by default and refuse non-loopback addresses. `U
 
 Traces are YAML files at `<state-root>/traces/<id>.yaml` or in `UZDA_TRACE_DIR`. New records are normally appended, but recovery can truncate a failed attempt and rewrite the trace to remove discarded output. A new API trace begins with manifest metadata containing its `harness_file` and schema version. A new chat trace begins with a human-readable YAML comment and manifest metadata. Entries can record user/model messages, reasoning, tool calls/results, stages, and loop detection; detection entries include a structured reason and `detector_lag`. Passthrough traces also record `proxy_request` and ordered `proxy_response` status/chunk records. Captured chunks include exact `bytes_hex`; non-SSE chunks also include readable text.
 
-New completed tool records use flat `tool`, `args`, `status`, and `output` fields. Older nested and `ok`-based records remain readable. `status` is for system consumers; `output` is model-visible. Traces without a schema version are read as version 0; this trace tolerance does not imply manifest compatibility.
+Completed tool records use a flat `tool` name with adjacent `args`, result metadata, and `output`. Ordinary command success and failure use `ok: true` or `ok: false`; HTTP response codes and transport/projection failures use a string `status` such as `"404"` or `timeout`. Older nested and boolean-`ok` records remain readable. Result metadata is for system consumers; `output` is model-visible. Traces without a schema version are read as version 0; this trace tolerance does not imply manifest compatibility.
 
 `/dump` and `!dump` reconstruct a model request from the selected harness and trace prefix. They are projections, not byte-for-byte captures of an earlier provider request. Keep prompt and include files unchanged if reproducing prior context matters. Traces are execution evidence, not automatically clean training data.
 
@@ -206,7 +206,7 @@ cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo package --locked --list
 ```
 
-The release workflow tests Linux, Windows, and macOS and is configured to package Linux x86_64/aarch64 GNU and x86_64 musl, Windows x86_64, and macOS Intel/Apple Silicon. Linux builds include `.deb` and `.rpm` packages for GNU targets plus `.tar.gz` archives; Windows and macOS builds are distributed as archives. These artifacts have not been built or published yet. A matching version tag triggers draft creation only after the workflow succeeds; a maintainer must review and publish it. See [`CHANGELOG.md`](CHANGELOG.md) for the initial 0.0.1 scope and [`docs/release-audit.md`](docs/release-audit.md) for remaining release gates. Some ignored tests require an external provider or measure performance; inspect ignored test names before running them because provider-backed tests can incur model costs.
+The release workflow tests Linux, Windows, and macOS and is configured to package Linux x86_64/aarch64 GNU and x86_64 musl, Windows x86_64, and macOS Intel/Apple Silicon. Linux builds include `.deb` and `.rpm` packages for GNU targets plus `.tar.gz` archives; Windows and macOS builds are distributed as archives. A manual `workflow_dispatch` builds and checksum-verifies platform artifacts without publishing a release. A matching version tag triggers draft creation only after the workflow succeeds; a maintainer reviews and publishes it. See [`CHANGELOG.md`](CHANGELOG.md) for the initial 0.0.1 scope and [`docs/release-audit.md`](docs/release-audit.md) for remaining release gates. Some ignored tests require an external provider or measure performance; inspect ignored test names before running them because provider-backed tests can incur model costs.
 
 ## Examples and related projects
 
