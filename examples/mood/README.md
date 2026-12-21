@@ -32,7 +32,7 @@ Change the endpoint, model, or generation parameters in `harness.yaml` to match 
 
 The stage names are overlapping mood blends, not separate characters. The model can move between linked stages with a transfer call; each stage includes the shared voice and full conversation history, so transitions retain context. Flirting is part of the default voice, while fictional roleplay remains within that same voice and history.
 
-The shared voice and dialogue rules are in `prompts/friend.md`; mood accents live in the corresponding `prompts/<mood>.md` files. The source instructions are English; the companion should respond in the language and writing system of the user's latest message. The harness uses a moderate `frequency_penalty` to reduce phrase repetition; provider support for this OpenAI-compatible parameter varies.
+Shared voice and response style live in `prompts/friend.md`; language matching and stage-transfer rules are centralized in `prompts/routing.md`; each `prompts/<mood>.md` contains only its mood-specific behavior. The source instructions are English, while replies follow the user's latest language and writing system. The harness uses a moderate `frequency_penalty` to reduce phrase repetition; provider support for this OpenAI-compatible parameter varies.
 
 ## Prompt arena
 

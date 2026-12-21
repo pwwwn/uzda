@@ -71,10 +71,19 @@ pub fn run_cli_entry() -> Result<(), Box<dyn std::error::Error>> {
             write_stdout(cli::help().as_bytes())?;
             Ok(())
         }
+        Ok(cli::Command::Version) => {
+            write_stdout(format!("uzda {}\n", env!("CARGO_PKG_VERSION")).as_bytes())?;
+            Ok(())
+        }
         Ok(cli::Command::Serve { path, mode }) => tokio::runtime::Builder::new_multi_thread()
             .enable_all()
             .build()?
             .block_on(serve(path, mode)),
+        Ok(cli::Command::Mcp {
+            path,
+            transport,
+            addr,
+        }) => local_runtime()?.block_on(serve_mcp(path, transport, addr)),
         Ok(cli::Command::Validate(path)) => {
             match manifest(path).and_then(|path| {
                 harness::compile(&path)
@@ -513,16 +522,9 @@ async fn serve(
     };
     let path = std::fs::canonicalize(&path).map_err(|e| format!("{}: {e}", path.display()))?;
     let app = if path.is_dir() {
-        match mode {
-            cli::ServeMode::Mcp => api::App::build_mcp_router(&path)?,
-            _ => api::App::build_router(&path)?,
-        }
+        api::App::build_router(&path)?
     } else {
-        let harness = std::sync::Arc::new(if mode == cli::ServeMode::Mcp {
-            harness::compile_for_mcp(&path)?
-        } else {
-            harness::compile(&path)?
-        });
+        let harness = std::sync::Arc::new(harness::compile(&path)?);
         api::App::build(&path, harness)?
     };
     let router = match mode {
@@ -540,7 +542,6 @@ async fn serve(
             .route("/stop/{id}", post(api::stop))
             .layer(middleware::from_fn_with_state(app.clone(), api::guard))
             .with_state(app.clone()),
-        cli::ServeMode::Mcp => api::mcp_router(app.clone()),
         cli::ServeMode::Passthrough => api::passthrough_router(app.clone()),
     };
     let addr = std::env::var("UZDA_ADDR").unwrap_or_else(|_| "127.0.0.1:8080".to_string());
@@ -559,6 +560,58 @@ async fn serve(
         if let Err(e) = signal { eprintln!("shutdown signal: {e}"); }
         shutdown.request_shutdown();
     }).await?;
+    app.wait_for_sessions().await;
+    Ok(())
+}
+
+async fn serve_mcp(
+    path: std::path::PathBuf,
+    transport: cli::McpTransport,
+    addr: Option<String>,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let path = std::fs::canonicalize(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let app = if path.is_dir() {
+        api::App::build_mcp_router(&path)?
+    } else {
+        let harness = std::sync::Arc::new(harness::compile_for_mcp(&path)?);
+        api::App::build(&path, harness)?
+    };
+    if transport == cli::McpTransport::Stdio {
+        return api::mcp_stdio(app).await.map_err(Into::into);
+    }
+    let router = match transport {
+        cli::McpTransport::Stdio => unreachable!(),
+        cli::McpTransport::StreamableHttp => api::mcp_streamable_http_router(app.clone()),
+        cli::McpTransport::HttpJsonRpc => api::mcp_router(app.clone()),
+        cli::McpTransport::HttpSse => api::mcp_sse_router(app.clone()),
+    };
+    let addr = addr
+        .or_else(|| std::env::var("UZDA_ADDR").ok())
+        .unwrap_or_else(|| "127.0.0.1:8080".to_string());
+    let listener = tokio::net::TcpListener::bind(&addr).await?;
+    let bound = listener.local_addr()?;
+    if !bound.ip().is_loopback() {
+        return Err(format!("Uzda only binds to a loopback address; refusing {bound}").into());
+    }
+    eprintln!("uzda MCP ({transport:?}) -> {addr}");
+    #[cfg(unix)]
+    let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
+    let shutdown = app.clone();
+    axum::serve(listener, router)
+        .with_graceful_shutdown(async move {
+            #[cfg(unix)]
+            let signal = tokio::select! {
+                result = tokio::signal::ctrl_c() => result,
+                _ = term.recv() => Ok(()),
+            };
+            #[cfg(not(unix))]
+            let signal = tokio::signal::ctrl_c().await;
+            if let Err(error) = signal {
+                eprintln!("shutdown signal: {error}");
+            }
+            shutdown.request_shutdown();
+        })
+        .await?;
     app.wait_for_sessions().await;
     Ok(())
 }

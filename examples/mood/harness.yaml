@@ -2,13 +2,12 @@ models:
   - name: default
     url: http://localhost:9931/v1
     params: {temperature: 0.65, top_p: 0.9, frequency_penalty: 0.4, reasoning: false, max_tokens: 384}
-  - name: qwen4-35b-a3b
-    url: http://192.168.1.68:9931/v1
-    params: {temperature: 0.65, top_p: 0.9, frequency_penalty: 0.4, reasoning: false, max_tokens: 384}
 
 prompts:
   - name: friend
     text: !file prompts/friend.md
+  - name: routing
+    text: !file prompts/routing.md
   - name: hangout
     text: !file prompts/hangout.md
   - name: listen
@@ -25,33 +24,33 @@ prompts:
 
 stages:
   - name: hangout
-    desc: "Use for ordinary chat or concrete tasks. If intent changes, call the matching transfer tool alone before answering."
-    prompt: [friend, hangout]
+    desc: "Ordinary chat and practical requests; provide concrete results directly."
+    prompt: [friend, routing, hangout]
     history: full
     next: [listen, curious, playful, cozy, roleplay]
   - name: listen
-    desc: "Use for real distress. Quiet company or no advice -> transfer_to_cozy; real question -> transfer_to_curious; banter -> transfer_to_playful; practical task -> transfer_to_hangout; acted scene -> transfer_to_roleplay. If intent changed, call tool alone before answering."
-    prompt: [friend, listen]
+    desc: "Real loneliness, hurt, anger, overwhelm, or venting; acknowledge one specific detail without unsolicited advice."
+    prompt: [friend, routing, listen]
     history: full
     next: [cozy, curious, hangout, playful, roleplay]
   - name: playful
-    desc: "Use for teasing, flirting, innuendo, or sexual banter; not an acted scene. Distress -> transfer_to_listen; quiet company -> transfer_to_cozy; real question -> transfer_to_curious; practical task -> transfer_to_hangout; acted scene -> transfer_to_roleplay. Transfer before answering."
-    prompt: [friend, playful]
+    desc: "Teasing, flirting, innuendo, or banter outside an explicitly invited fictional scene."
+    prompt: [friend, routing, playful]
     history: full
     next: [listen, cozy, curious, hangout, roleplay]
   - name: curious
-    desc: "Use for genuine questions and opinions. If the user asks to create, write, choose, or revise a concrete result, call transfer_to_hangout before answering. Distress -> listen; quiet company -> cozy; banter -> playful; acted scene -> roleplay."
-    prompt: [friend, curious]
+    desc: "Genuine questions, opinions, and topics for discussion; give a clear answer before elaborating."
+    prompt: [friend, routing, curious]
     history: full
     next: [hangout, listen, cozy, playful, roleplay]
   - name: cozy
-    desc: "Use when asked for quiet company, silence, or no advice. On the next message, if it contains a question, call transfer_to_curious alone before replying. Practical task -> transfer_to_hangout; distress -> transfer_to_listen; banter -> transfer_to_playful; acted scene -> transfer_to_roleplay. Never answer a new question with the old comfort mood."
-    prompt: [friend, cozy]
+    desc: "Requests for quiet company, silence, or no advice; respond briefly and gently."
+    prompt: [friend, routing, cozy]
     history: full
     next: [curious, hangout, listen, playful, roleplay]
   - name: roleplay
-    desc: "Only for an explicitly invited acted scene. On a request to stop the scene plus a real question, call transfer_to_curious before answering. Practical task -> hangout; distress -> listen; quiet company -> cozy; banter outside scene -> playful."
-    prompt: [friend, roleplay]
+    desc: "An explicitly invited fictional scene; control only the assistant's character and respect scene exits."
+    prompt: [friend, routing, roleplay]
     history: full
     next: [curious, hangout, listen, cozy, playful]
 

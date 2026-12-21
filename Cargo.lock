@@ -1313,6 +1313,7 @@ dependencies = [
  "anyhow",
  "async-stream",
  "axum",
+ "base64",
  "reqwest",
  "ring",
  "rustls",

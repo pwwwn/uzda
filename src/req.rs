@@ -417,7 +417,7 @@ fn interpolate(
     )
 }
 
-fn validate_args(args: &Map<String, Value>, params: &[Param]) -> anyhow::Result<()> {
+pub(crate) fn validate_args(args: &Map<String, Value>, params: &[Param]) -> anyhow::Result<()> {
     for key in args.keys() {
         if !params.iter().any(|p| p.name == key.as_str()) {
             bail!("unknown argument {key:?}");

@@ -4,17 +4,16 @@ version = "0.0.1"
 description = "Agent runtime and harness router with trace recording"
 license = "MIT"
 edition = "2024"
-
-[lib]
-path = "src/lib.rs"
-
-[[bin]]
-name = "uzda"
-path = "src/main.rs"
-
+rust-version = "1.99"
+readme = "README.md"
+homepage = "https://github.com/pwwwn/uzda"
+documentation = "https://github.com/pwwwn/uzda#readme"
+repository = "https://github.com/pwwwn/uzda"
+keywords = ["agents", "llm", "harness", "tracing"]
+categories = ["command-line-utilities", "development-tools"]
 
 [dependencies]
-tokio = { version = "1.54", features = ["rt-multi-thread", "macros", "net", "signal", "process", "time", "sync", "fs", "io-util"] }
+tokio = { version = "1.54", features = ["rt-multi-thread", "macros", "net", "signal", "process", "time", "sync", "fs", "io-util", "io-std"] }
 axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio", "query"] }
 reqwest = { version = "0.13", default-features = false, features = ["json", "rustls-no-provider", "stream"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
@@ -26,6 +25,7 @@ serde-saphyr = { version = "2.2", default-features = false, features = ["include
 tokio-stream = "0.1"
 anyhow = "1"
 async-stream = "0.3"
+base64 = "0.23"
 
 [profile.release]
 lto = "fat"
@@ -38,3 +38,26 @@ inherits = "release"
 opt-level = "z"
 panic = "abort"
 strip = "symbols"
+
+[package.metadata.deb]
+maintainer = "pwwwn"
+copyright = "2026, pwwwn"
+license-file = ["LICENSE", "0"]
+extended-description = "An agent runtime that executes declared harness tools, routes work across stages, and records execution traces."
+depends = "$auto"
+section = "utils"
+priority = "optional"
+assets = [
+  ["target/release/uzda", "usr/bin/uzda", "755"],
+  ["README.md", "usr/share/doc/uzda/README.md", "644"],
+  ["LICENSE", "usr/share/doc/uzda/copyright", "644"],
+]
+
+[package.metadata.generate-rpm]
+summary = "Agent runtime and harness router with trace recording"
+license = "MIT"
+assets = [
+  { source = "target/release/uzda", dest = "/usr/bin/uzda", mode = "755" },
+  { source = "README.md", dest = "/usr/share/doc/uzda/README.md", mode = "644" },
+  { source = "LICENSE", dest = "/usr/share/licenses/uzda/LICENSE", mode = "644" },
+]

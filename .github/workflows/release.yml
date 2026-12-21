@@ -1,0 +1,157 @@
+name: Release
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Tests (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Ensure tag matches package version
+        if: startsWith(github.ref, 'refs/tags/')
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="$(cargo metadata --no-deps --format-version 1 | python3 -c 'import json,sys; print(next(p["version"] for p in json.load(sys.stdin)["packages"] if p["name"] == "uzda"))')"
+          test "$GITHUB_REF_NAME" = "v$version" || { echo "tag $GITHUB_REF_NAME does not match package version v$version" >&2; exit 1; }
+      - uses: dtolnay/rust-toolchain@1.99.0
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo fmt --all -- --check
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - run: cargo test --workspace --locked
+      - run: cargo run --locked -- validate examples/mood/harness.yaml
+
+  package:
+    name: Package ${{ matrix.target }}
+    if: startsWith(github.ref, 'refs/tags/')
+    needs: test
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: x86_64-unknown-linux-gnu
+            os: ubuntu-latest
+            archive: tar.gz
+            linux: true
+          - target: aarch64-unknown-linux-gnu
+            os: ubuntu-24.04-arm
+            archive: tar.gz
+            linux: true
+          - target: x86_64-unknown-linux-musl
+            os: ubuntu-latest
+            archive: tar.gz
+            linux: false
+            musl: true
+          - target: x86_64-pc-windows-msvc
+            os: windows-latest
+            archive: zip
+            linux: false
+
+          - target: aarch64-apple-darwin
+            os: macos-latest
+            archive: tar.gz
+            linux: false
+          - target: x86_64-apple-darwin
+            os: macos-15-intel
+            archive: tar.gz
+            linux: false
+    steps:
+      - uses: actions/checkout@v4
+      - if: matrix.musl
+        run: sudo apt-get update && sudo apt-get install --yes musl-tools
+      - uses: dtolnay/rust-toolchain@1.99.0
+        with:
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.target }}
+      - name: Build release binary
+        run: cargo build --release --locked --target ${{ matrix.target }}
+      - name: Assemble Unix archive
+        if: matrix.archive == 'tar.gz'
+        shell: bash
+        run: |
+          set -euo pipefail
+          name="uzda-${GITHUB_REF_NAME}-${{ matrix.target }}"
+          mkdir -p "dist/${name}/examples" "dist/${name}/docs"
+          install -m 0755 "target/${{ matrix.target }}/release/uzda" "dist/${name}/uzda"
+          cp LICENSE README.md CHANGELOG.md "dist/${name}/"
+          cp -R examples/chat examples/mood examples/file-sorter "dist/${name}/examples/"
+          cp docs/mcp-design.md "dist/${name}/docs/"
+          tar -C dist -czf "dist/${name}.tar.gz" "${name}"
+          shasum -a 256 "dist/${name}.tar.gz" > "dist/${name}.tar.gz.sha256"
+      - name: Assemble Windows archive
+        if: matrix.archive == 'zip'
+        shell: pwsh
+        run: |
+          $name = "uzda-$env:GITHUB_REF_NAME-${{ matrix.target }}"
+          $root = "dist/$name"
+          New-Item -ItemType Directory -Force "$root/examples", "$root/docs" | Out-Null
+          Copy-Item "target/${{ matrix.target }}/release/uzda.exe" "$root/uzda.exe"
+          Copy-Item LICENSE, README.md, CHANGELOG.md $root
+          Copy-Item examples/chat, examples/mood, examples/file-sorter "$root/examples" -Recurse
+          Copy-Item docs/mcp-design.md "$root/docs/"
+          Compress-Archive -Path $root -DestinationPath "dist/$name.zip"
+          $hash = (Get-FileHash "dist/$name.zip" -Algorithm SHA256).Hash.ToLower()
+          [System.IO.File]::WriteAllText("dist/$name.zip.sha256", "$hash  $name.zip`n", [System.Text.UTF8Encoding]::new($false))
+      - name: Build Debian and RPM packages
+        if: matrix.linux
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo install cargo-deb --locked
+          cargo install cargo-generate-rpm --locked
+          mkdir -p target/release dist
+          install -m 0755 "target/${{ matrix.target }}/release/uzda" target/release/uzda
+          package_version="${GITHUB_REF_NAME#v}"
+          cargo deb --no-build --target ${{ matrix.target }} --output "dist/uzda_${package_version}_${{ matrix.target }}.deb"
+          cargo generate-rpm --target ${{ matrix.target }} --output "dist/uzda-${package_version}-${{ matrix.target }}.rpm"
+          for file in dist/*.deb dist/*.rpm; do
+            [ -f "$file" ] && shasum -a 256 "$file" > "$file.sha256"
+          done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: uzda-${{ matrix.target }}
+          path: dist/*
+          if-no-files-found: error
+
+  publish-draft:
+    name: Create draft release
+    if: startsWith(github.ref, 'refs/tags/')
+    needs: package
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Verify checksums
+        run: |
+          set -euo pipefail
+          cd dist
+          for checksum in *.sha256; do sha256sum --check "$checksum"; done
+      - uses: softprops/action-gh-release@v2
+        with:
+          name: Uzda ${{ github.ref_name }}
+          draft: true
+          generate_release_notes: true
+          files: dist/*

@@ -2841,7 +2841,7 @@ mod behavior_tests {
                     )?;
                 let error = crate::harness::compile(&dir.0.join("manifest.yaml"))
                     .err()
-                    .context("invalid reference was accepted")?;
+                    .with_context(|| format!("invalid reference was accepted: {reference}"))?;
                 let error = format!("{error:#}");
                 assert!(
                     error.contains(expected) && error.contains("prompts[base].path"),

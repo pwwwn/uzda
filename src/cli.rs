@@ -6,6 +6,11 @@ pub enum Command {
         path: PathBuf,
         mode: ServeMode,
     },
+    Mcp {
+        path: PathBuf,
+        transport: McpTransport,
+        addr: Option<String>,
+    },
     Run {
         manifest: Option<PathBuf>,
         query: Vec<String>,
@@ -25,13 +30,21 @@ pub enum Command {
     },
     Validate(Option<PathBuf>),
     Help,
+    Version,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ServeMode {
     Api,
-    Mcp,
     Passthrough,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum McpTransport {
+    Stdio,
+    StreamableHttp,
+    HttpJsonRpc,
+    HttpSse,
 }
 
 pub fn parse() -> Result<Command, String> {
@@ -45,28 +58,67 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Command, String>
     if command == "-h" || command == "--help" {
         return Ok(Command::Help);
     }
+    if command == "-V" || command == "--version" {
+        return Ok(Command::Version);
+    }
     if command == "serve" {
         let mut mode = ServeMode::Api;
         let mut path = None;
         for arg in args {
             match arg.as_str() {
-                "--mcp" if mode == ServeMode::Api => mode = ServeMode::Mcp,
                 "--passthrough" if mode == ServeMode::Api => mode = ServeMode::Passthrough,
-                "--mcp" | "--passthrough" => {
-                    return Err("serve modes are mutually exclusive".into());
-                }
+                "--passthrough" => return Err("serve modes are mutually exclusive".into()),
                 "-h" | "--help" => return Ok(Command::Help),
                 _ if path.is_none() => path = Some(PathBuf::from(arg)),
-                _ => {
-                    return Err(
-                        "usage: uzda serve [--mcp|--passthrough] MANIFEST|HARNESS_DIR".into(),
-                    );
-                }
+                _ => return Err("usage: uzda serve [--passthrough] MANIFEST|HARNESS_DIR".into()),
             }
         }
         return path
             .map(|path| Command::Serve { path, mode })
             .ok_or_else(|| "serve requires a harness manifest or router directory".to_string());
+    }
+    if command == "mcp" {
+        let mut transport = None;
+        let mut addr = None;
+        let mut path = None;
+        let mut args = args;
+        while let Some(arg) = args.next() {
+            match arg.as_str() {
+                "--stdio" if transport.is_none() => transport = Some(McpTransport::Stdio),
+                "--streamable-http" if transport.is_none() => {
+                    transport = Some(McpTransport::StreamableHttp)
+                }
+                "--http-json-rpc" if transport.is_none() => {
+                    transport = Some(McpTransport::HttpJsonRpc)
+                }
+                "--http-sse" if transport.is_none() => transport = Some(McpTransport::HttpSse),
+                "--stdio" | "--streamable-http" | "--http-json-rpc" | "--http-sse" => {
+                    return Err("choose exactly one MCP transport".into());
+                }
+                "--addr" => {
+                    if addr.is_some() {
+                        return Err("--addr may only be specified once".into());
+                    }
+                    addr = Some(args.next().ok_or_else(|| "--addr requires an address".to_string())?);
+                }
+                "-h" | "--help" => return Ok(Command::Help),
+                _ if path.is_none() => path = Some(PathBuf::from(arg)),
+                _ => return Err("usage: uzda mcp (--stdio|--streamable-http|--http-sse|--http-json-rpc) [--addr ADDR] MANIFEST|HARNESS_DIR".into()),
+            }
+        }
+        let transport =
+            transport.ok_or_else(|| "uzda mcp requires an explicit transport".to_string())?;
+        if transport == McpTransport::Stdio && addr.is_some() {
+            return Err("--addr is only valid for HTTP MCP transports".into());
+        }
+        let path = path.ok_or_else(|| {
+            "uzda mcp requires a harness manifest or router directory".to_string()
+        })?;
+        return Ok(Command::Mcp {
+            path,
+            transport,
+            addr,
+        });
     }
     if command == "validate" {
         let path = args.next();
@@ -276,21 +328,39 @@ fn chat_and_run_parse_as_separate_commands() -> Result<(), String> {
         })
     ));
     assert!(matches!(
-        parse(&["serve", "--mcp", "examples"]),
-        Ok(Command::Serve { mode: ServeMode::Mcp, path }) if path == std::path::Path::new("examples")
+        parse(&["mcp", "--stdio", "examples"]),
+        Ok(Command::Mcp { transport: McpTransport::Stdio, path, addr: None }) if path == std::path::Path::new("examples")
     ));
+    assert!(matches!(
+        parse(&["mcp", "--streamable-http", "--addr", "127.0.0.1:9000", "examples"]),
+        Ok(Command::Mcp { transport: McpTransport::StreamableHttp, path, addr: Some(addr) }) if path == std::path::Path::new("examples") && addr == "127.0.0.1:9000"
+    ));
+    assert!(matches!(
+        parse(&["mcp", "--http-json-rpc", "examples"]),
+        Ok(Command::Mcp { transport: McpTransport::HttpJsonRpc, path, addr: None }) if path == std::path::Path::new("examples")
+    ));
+    assert!(matches!(
+        parse(&["mcp", "--http-sse", "examples"]),
+        Ok(Command::Mcp { transport: McpTransport::HttpSse, path, addr: None }) if path == std::path::Path::new("examples")
+    ));
+    assert!(parse(&["mcp", "examples"]).is_err());
+    assert!(parse(&["mcp", "--stdio", "--streamable-http", "examples"]).is_err());
+    assert!(parse(&["mcp", "--stdio", "--addr", "127.0.0.1:9000", "examples"]).is_err());
+    assert!(parse(&["serve", "--mcp", "examples"]).is_err());
     assert!(matches!(
         parse(&["serve", "--passthrough", "examples"]),
         Ok(Command::Serve { mode: ServeMode::Passthrough, path }) if path == std::path::Path::new("examples")
     ));
-    assert!(parse(&["serve", "--mcp", "--passthrough", "examples"]).is_err());
+    assert!(parse(&["serve", "--passthrough", "--passthrough", "examples"]).is_err());
+    assert!(matches!(parse(&["--version"]), Ok(Command::Version)));
+    assert!(matches!(parse(&["-V"]), Ok(Command::Version)));
     assert!(parse(&["chat", "--json"]).is_err());
     assert!(parse(&["run", "--no-color"]).is_err());
     Ok(())
 }
 
 pub fn help() -> String {
-    "Usage:\n  uzda run [MANIFEST] [--query TEXT]\n  uzda chat [MANIFEST] [--query TEXT] [--resume TRACE_ID] [--text] [--no-color] [--loop-recovery|--no-loop-recovery]\n  uzda validate [MANIFEST]\n  uzda serve [--mcp|--passthrough] MANIFEST|HARNESS_DIR\n\nServe modes:\n  --mcp          Expose harness tools at POST /mcp (JSON-RPC 2.0)\n  --passthrough  Proxy OpenAI Chat Completions at /v1/chat/completions\n\nRun reads stdin when --query is omitted with piped input, or set to '-'.\nRun options:\n  -q, --quiet    Hide tool output; keep fatal errors\n  -v, --verbose  Also show stage, call and result events\n  -j, --json     Write the run summary as JSON\n      --script   Read a JSON array of user turns from stdin and keep one session alive\n      --loop-recovery Enable bounded loop recovery (default)\n      --no-loop-recovery Disable automatic loop recovery\nChat options:\n  --no-color     Disable chat colors and Markdown styling\n  --text         Render the reply as plain text\n  --resume ID    Continue an existing trace\n      --loop-recovery Enable bounded loop recovery (default)\n      --no-loop-recovery Disable automatic loop recovery\n\nHTTP dump: GET /dump/{trace_id}?at=N\nChat dump: !dump [PATH]\n".to_string()
+    "Usage:\n  uzda --version\n  uzda run [MANIFEST] [--query TEXT]\n  uzda chat [MANIFEST] [--query TEXT] [--resume TRACE_ID] [--text] [--no-color] [--loop-recovery|--no-loop-recovery]\n  uzda validate [MANIFEST]\n  uzda serve [--passthrough] MANIFEST|HARNESS_DIR\n  uzda mcp (--stdio|--streamable-http|--http-sse|--http-json-rpc) [--addr ADDR] MANIFEST|HARNESS_DIR\n\nMCP transports:\n  --stdio             Run newline-delimited JSON-RPC over stdin/stdout\n  --streamable-http   Serve MCP Streamable HTTP at POST /mcp\n  --http-sse          Serve legacy MCP HTTP+SSE at GET /sse and POST /message\n  --http-json-rpc     Serve stateless JSON-RPC over HTTP at POST /mcp\n  --addr ADDR         HTTP bind address (default 127.0.0.1:8080)\n\nServe modes:\n  --passthrough  Proxy OpenAI Chat Completions at /v1/chat/completions\n\nRun reads stdin when --query is omitted with piped input, or set to '-'.\nRun options:\n  -q, --quiet    Hide tool output; keep fatal errors\n  -v, --verbose  Also show stage, call and result events\n  -j, --json     Write the run summary as JSON\n      --script   Read a JSON array of user turns from stdin and keep one session alive\n      --loop-recovery Enable bounded loop recovery (default)\n      --no-loop-recovery Disable automatic loop recovery\nChat options:\n  --no-color     Disable chat colors and Markdown styling\n  --text         Render the reply as plain text\n  --resume ID    Continue an existing trace\n      --loop-recovery Enable bounded loop recovery (default)\n      --no-loop-recovery Disable automatic loop recovery\n\nHTTP dump: GET /dump/{trace_id}?at=N\nChat dump: !dump [PATH]\n".to_string()
 }
 
 pub async fn terminal_turn(

@@ -129,14 +129,23 @@ const ANSWER_RULE: &str = "Send the final answer as plain text.";
 const FACTS_RULE: &str = "Report only what tools actually returned; never invent output.";
 
 pub fn compile(path: &Path) -> anyhow::Result<Harness> {
-    compile_for_mode(path, false)
+    compile_for_mode(path, false, false, None)
 }
 
 pub fn compile_for_mcp(path: &Path) -> anyhow::Result<Harness> {
-    compile_for_mode(path, true)
+    compile_for_mode(path, true, true, None)
 }
 
-fn compile_for_mode(path: &Path, allow_missing_provider: bool) -> anyhow::Result<Harness> {
+pub fn compile_for_mcp_stage(path: &Path, stage: &str) -> anyhow::Result<Harness> {
+    compile_for_mode(path, true, false, Some(stage))
+}
+
+fn compile_for_mode(
+    path: &Path,
+    allow_missing_provider: bool,
+    catalog_only: bool,
+    selected_stage: Option<&str>,
+) -> anyhow::Result<Harness> {
     let file = std::fs::canonicalize(path).with_context(|| path.display().to_string())?;
     let dir = file
         .parent()
@@ -145,7 +154,8 @@ fn compile_for_mode(path: &Path, allow_missing_provider: bool) -> anyhow::Result
     let text = crate::include::read(&file, crate::budget::MAX_INCLUDES)?;
     let m = crate::include::parse_manifest(&text, &dir, &file)
         .with_context(|| file.display().to_string())?;
-    build_mode(m, dir, allow_missing_provider).with_context(|| file.display().to_string())
+    build_mode(m, dir, allow_missing_provider, catalog_only, selected_stage)
+        .with_context(|| file.display().to_string())
 }
 
 fn provider_endpoint(url: &str, label: &str) -> anyhow::Result<String> {
@@ -165,10 +175,16 @@ fn provider_endpoint(url: &str, label: &str) -> anyhow::Result<String> {
 
 #[cfg(test)]
 fn build(m: Manifest, dir: PathBuf) -> anyhow::Result<Harness> {
-    build_mode(m, dir, false)
+    build_mode(m, dir, false, false, None)
 }
 
-fn build_mode(m: Manifest, dir: PathBuf, allow_missing_provider: bool) -> anyhow::Result<Harness> {
+fn build_mode(
+    m: Manifest,
+    dir: PathBuf,
+    allow_missing_provider: bool,
+    catalog_only: bool,
+    selected_stage: Option<&str>,
+) -> anyhow::Result<Harness> {
     let fallback_id = "default";
     if m.models.is_empty() && !allow_missing_provider {
         bail!("models: at least one provider profile is required");
@@ -208,19 +224,40 @@ fn build_mode(m: Manifest, dir: PathBuf, allow_missing_provider: bool) -> anyhow
     }
 
     let mut prompt_text = HashMap::new();
-    for (n, p) in &prompts {
-        let text = match (&p.path, &p.text) {
-            (Some(path), None) => path
-                .resolve(&dir)
-                .and_then(|path| crate::include::read(&path, crate::budget::MAX_INCLUDES))
-                .with_context(|| format!("prompts[{n}].path"))?,
-            (None, Some(text)) => text.clone(),
-            _ => bail!("prompts[{n}]: specify exactly one of path or text"),
-        };
-        prompt_text.insert(*n, text);
+    if !catalog_only {
+        let selected_prompts =
+            selected_stage
+                .and_then(|stage| stage_index.get(stage))
+                .map(|stage| {
+                    stage
+                        .prompt
+                        .iter()
+                        .map(String::as_str)
+                        .collect::<std::collections::HashSet<_>>()
+                });
+        for (n, p) in &prompts {
+            if selected_prompts
+                .as_ref()
+                .is_some_and(|selected| !selected.contains(n))
+            {
+                continue;
+            }
+            let text = match (&p.path, &p.text) {
+                (Some(path), None) => path
+                    .resolve(&dir)
+                    .and_then(|path| crate::include::read(&path, crate::budget::MAX_INCLUDES))
+                    .with_context(|| format!("prompts[{n}].path"))?,
+                (None, Some(text)) => text.clone(),
+                _ => bail!("prompts[{n}]: specify exactly one of path or text"),
+            };
+            prompt_text.insert(*n, text);
+        }
     }
     let mut message_entries = HashMap::new();
     for x in m.messages {
+        if catalog_only || selected_stage.is_some() {
+            continue;
+        }
         let entries = match x.source {
             MessageSource::File(path) => {
                 crate::include::read_ref(&dir, &path).and_then(|p| load_entries(&p))
@@ -230,15 +267,19 @@ fn build_mode(m: Manifest, dir: PathBuf, allow_missing_provider: bool) -> anyhow
             }
         }
         .with_context(|| format!("messages[{}]", x.name))?;
-        message_entries.insert(x.name, entries);
+        if !catalog_only {
+            message_entries.insert(x.name, entries);
+        }
     }
     let mut skill_paths = HashMap::new();
-    for (n, s) in &skills {
-        let p = s
-            .instr
-            .resolve(&dir)
-            .with_context(|| format!("skills[{n}].instr"))?;
-        skill_paths.insert(*n, p);
+    if !catalog_only {
+        for (n, s) in &skills {
+            let p = s
+                .instr
+                .resolve(&dir)
+                .with_context(|| format!("skills[{n}].instr"))?;
+            skill_paths.insert(*n, p);
+        }
     }
     #[cfg(not(unix))]
     for (n, t) in &tools {
@@ -268,6 +309,7 @@ fn build_mode(m: Manifest, dir: PathBuf, allow_missing_provider: bool) -> anyhow
                 }
             })
             .transpose()?;
+
         if params.is_none() && t.argv.is_some() {
             // Without a schema the only interpreted hole is {args}, filled with
             // the model's single argument string. Every other {..} stays literal
@@ -389,46 +431,80 @@ fn build_mode(m: Manifest, dir: PathBuf, allow_missing_provider: bool) -> anyhow
 
     let mut stages = HashMap::new();
     for sd in list {
-        let mut parts: Vec<String> = sd
-            .prompt
-            .iter()
-            .map(|n| prompt_text[n.as_str()].clone())
-            .collect();
-        parts.push(format!("Current stage: {}. {}", sd.name, sd.desc));
-        parts.push(if sd.finish {
-            format!("{ANSWER_RULE} Use finish only to signal completion with a short note.")
+        if selected_stage.is_some_and(|selected| selected != sd.name) {
+            continue;
+        }
+        let mut parts: Vec<String> = if catalog_only {
+            Vec::new()
         } else {
-            ANSWER_RULE.to_string()
-        });
-        if !sd.calls.is_empty() {
-            parts.push(FACTS_RULE.to_string());
+            sd.prompt
+                .iter()
+                .map(|n| prompt_text[n.as_str()].clone())
+                .collect()
+        };
+        if !catalog_only {
+            parts.push(format!("Current stage: {}. {}", sd.name, sd.desc));
+            parts.push(if sd.finish {
+                format!("{ANSWER_RULE} Use finish only to signal completion with a short note.")
+            } else {
+                ANSWER_RULE.to_string()
+            });
+            if !sd.calls.is_empty() {
+                parts.push(FACTS_RULE.to_string());
+            }
         }
         let mut schemas = Vec::new();
+        let targets = if catalog_only {
+            stage_index.keys().copied().collect::<Vec<_>>()
+        } else if selected_stage.is_some() {
+            Vec::new()
+        } else {
+            sd.next.iter().map(String::as_str).collect::<Vec<_>>()
+        };
+        for next in targets {
+            schemas.push(schema(
+                &format!("transfer_to_{next}"),
+                &stage_index[next].desc,
+                json!({
+                    "type":"object",
+                    "properties":{"query":{"type":"string","description":"Task for this stage."}},
+                    "required":["query"],
+                    "additionalProperties":false
+                }),
+            ));
+        }
         for n in &sd.calls {
             if let Some(def) = tools.get(n.as_str()) {
+                let params = tool_defs[n.as_str()]
+                    .params
+                    .as_ref()
+                    .map(|params| tool_params_from_params(params))
+                    .unwrap_or_else(|| {
+                        let hint = if def.shell { SHELL_HINT } else { ARGS_HINT };
+                        json!({
+                            "type":"object",
+                            "properties":{"args":{"type":"string","description":hint}},
+                            "additionalProperties":false
+                        })
+                    });
                 let desc = format!("{}\nCommand: {}.", def.desc, def.run);
-                schemas.push(schema(n, &desc, tool_params(&tool_defs[n.as_str()])));
-            } else {
-                let req = &req_tools[n.as_str()];
+                schemas.push(schema(n, &desc, params));
+            } else if let Some(req) = req_tools.get(n) {
                 schemas.push(schema(n, &req.desc, tool_params_from_params(&req.params)));
             }
         }
         for n in &sd.skills {
+            if catalog_only {
+                continue;
+            }
             schemas.push(schema(
                 n,
                 &skills[n.as_str()].desc,
                 json!({"type": "object", "properties": {}, "additionalProperties": false}),
             ));
         }
-        for n in &sd.next {
-            schemas.push(schema(
-                &format!("transfer_to_{n}"),
-                &stage_index[n.as_str()].desc,
-                json!({"type": "object", "properties": {}, "additionalProperties": false}),
-            ));
-        }
 
-        if sd.finish {
+        if sd.finish && !catalog_only {
             schemas.push(schema(
                     "finish",
                     "Signal completion with an optional short note.",
@@ -436,8 +512,14 @@ fn build_mode(m: Manifest, dir: PathBuf, allow_missing_provider: bool) -> anyhow
                 ));
         }
 
-        let history = resolve_history(&sd.history, &message_entries, &dir, &sd.name)?;
-        let (id, base, endpoint) = if let Some(name) = &sd.model {
+        let history = if catalog_only {
+            History::default()
+        } else {
+            resolve_history(&sd.history, &message_entries, &dir, &sd.name)?
+        };
+        let (id, base, endpoint) = if catalog_only {
+            (default_id, default_params, default_endpoint)
+        } else if let Some(name) = &sd.model {
             let (id, params, endpoint) = profiles
                 .get(name.as_str())
                 .with_context(|| format!("stages[{}].model: unknown profile {name:?}", sd.name))?;
@@ -468,12 +550,19 @@ fn build_mode(m: Manifest, dir: PathBuf, allow_missing_provider: bool) -> anyhow
                         .map(|req| (n.clone(), req.clone()))
                 })
                 .collect(),
-            skills: sd
-                .skills
-                .iter()
-                .map(|n| (n.clone(), skill_paths[n.as_str()].clone()))
-                .collect(),
-            next: sd.next.clone(),
+            skills: if catalog_only {
+                HashMap::new()
+            } else {
+                sd.skills
+                    .iter()
+                    .map(|n| (n.clone(), skill_paths[n.as_str()].clone()))
+                    .collect()
+            },
+            next: if selected_stage.is_some() {
+                Vec::new()
+            } else {
+                sd.next.clone()
+            },
             history,
             model: Some(id.to_owned()),
             endpoint: endpoint.to_owned(),
@@ -490,7 +579,7 @@ fn build_mode(m: Manifest, dir: PathBuf, allow_missing_provider: bool) -> anyhow
         params: default_params.clone(),
         loop_normalization: m.loop_normalization,
         budget: m.budget,
-        start: list[0].name.clone(),
+        start: selected_stage.unwrap_or(&list[0].name).to_owned(),
         stages,
     })
 }
@@ -575,18 +664,6 @@ fn validate_params(p: &ModelParams) -> anyhow::Result<()> {
         bail!("params.max_tokens: must be at least 1");
     }
     Ok(())
-}
-
-fn tool_params(t: &Tool) -> Value {
-    let Some(params) = &t.params else {
-        let hint = if t.shell { SHELL_HINT } else { ARGS_HINT };
-        return json!({
-            "type": "object",
-            "properties": {"args": {"type": "string", "description": hint}},
-            "additionalProperties": false
-        });
-    };
-    tool_params_from_params(params)
 }
 
 fn tool_params_from_params(params: &[Param]) -> Value {

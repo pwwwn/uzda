@@ -106,24 +106,17 @@ impl From<&str> for FileRef {
     }
 }
 
-#[derive(Deserialize)]
-enum FileTag {
-    #[serde(rename = "file")]
-    File(String),
-}
-
 impl<'de> Deserialize<'de> for FileRef {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        #[derive(Deserialize)]
-        #[serde(untagged)]
-        enum Repr {
-            Tagged(FileTag),
-            Legacy(String),
+        let serde_saphyr::Tagged(path, tag) = serde_saphyr::Tagged::<String>::deserialize(d)?;
+
+        match tag.as_deref() {
+            None => Ok(Self::legacy(path)),
+            Some("!file") => Ok(Self::tagged(path)),
+            Some(tag) => Err(serde::de::Error::custom(format!(
+                "expected !file tag, found {tag:?}"
+            ))),
         }
-        Ok(match Repr::deserialize(d)? {
-            Repr::Tagged(FileTag::File(path)) => Self::tagged(path),
-            Repr::Legacy(path) => Self::legacy(path),
-        })
     }
 }
 
@@ -156,12 +149,7 @@ pub struct PromptDef {
 
 impl<'de> Deserialize<'de> for PromptDef {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        #[derive(Deserialize)]
-        #[serde(untagged)]
-        enum Text {
-            File(FileTag),
-            Inline(String),
-        }
+        type Text = serde_saphyr::Tagged<String>;
         #[derive(Deserialize)]
         #[serde(deny_unknown_fields)]
         struct Fields {
@@ -173,10 +161,18 @@ impl<'de> Deserialize<'de> for PromptDef {
             policy: String,
         }
         let f = Fields::deserialize(d)?;
+
         let (path, text) = match (f.path, f.text) {
             (Some(path), None) => (Some(FileRef::legacy(path)), None),
-            (None, Some(Text::File(FileTag::File(path)))) => (Some(FileRef::tagged(path)), None),
-            (None, Some(Text::Inline(text))) => (None, Some(text)),
+            (None, Some(serde_saphyr::Tagged(path, Some(tag)))) if tag == "!file" => {
+                (Some(FileRef::tagged(path)), None)
+            }
+            (None, Some(serde_saphyr::Tagged(_, Some(tag)))) => {
+                return Err(serde::de::Error::custom(format!(
+                    "expected !file tag, found {tag:?}"
+                )));
+            }
+            (None, Some(serde_saphyr::Tagged(text, None))) => (None, Some(text)),
             _ => {
                 return Err(serde::de::Error::custom(
                     "specify exactly one of path or text",
