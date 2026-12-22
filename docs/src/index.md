@@ -1,37 +1,28 @@
-# Uzda
+<div class="landing-intro">
+<h1>Uzda</h1>
+<p class="landing-lead">An agent runtime for YAML-defined harnesses. Uzda calls OpenAI-compatible model APIs, runs declared command and HTTP tools, and records what happened in trace files.</p>
+<p class="landing-actions"><a href="quickstart.html">Read the quickstart</a><a href="harness-manifest.html">Browse the harness reference</a></p>
+</div>
 
-Uzda is an agent runtime. It reads a YAML harness manifest, calls OpenAI-compatible
-model APIs, runs the command and HTTP tools the manifest declares, and writes YAML
-traces of what happened.
+## Documentation
 
-## Start here
+<ul class="doc-index">
+<li><a href="overview.html">Overview</a><span class="doc-summary">The shape of a run: manifest, stages, tools, and trace.</span></li>
+<li><a href="quickstart.html">Quickstart</a><span class="doc-summary">Build Uzda, validate a harness, and run the chat example.</span></li>
+<li><a href="harness-manifest.html">Harness manifest</a><span class="doc-summary">Sections, fields, and the rules they follow.</span></li>
+<li><a href="cli-and-chat.html">CLI and chat</a><span class="doc-summary">Commands, interactive sessions, and script mode.</span></li>
+<li><a href="http-api.html">HTTP API</a><span class="doc-summary">Run and session endpoints, plus the passthrough proxy.</span></li>
+<li><a href="mcp.html">MCP</a><span class="doc-summary">Expose local harness tools over MCP transports.</span></li>
+<li><a href="traces-and-debugging.html">Traces and debugging</a><span class="doc-summary">Where traces are written and how to inspect them.</span></li>
+<li><a href="security.html">Security</a><span class="doc-summary">Trust boundaries and command execution permissions.</span></li>
+<li><a href="examples.html">Examples</a><span class="doc-summary">Chat, mood, and file-sorter harnesses.</span></li>
+<li><a href="development.html">Development</a><span class="doc-summary">Build, tests, and repository layout.</span></li>
+</ul>
 
-- [Overview](overview.html) — how a run flows: manifest, stages, tools, trace.
-- [Quickstart](quickstart.html) — build, validate, and run the chat example.
-- [Harness manifest](harness-manifest.html) — every manifest section, field by field.
-- [CLI and chat](cli-and-chat.html) — commands, interactive keys, and script mode.
-- [HTTP API](http-api.html) — run and session endpoints, passthrough proxy.
-- [MCP](mcp.html) — expose local harness tools over MCP transports.
-- [Traces and debugging](traces-and-debugging.html) — where traces live and how to read them.
-- [Security](security.html) — trust boundaries and what is not sandboxed.
-- [Examples](examples.html) — chat, mood, and file-sorter harnesses.
-- [Development](development.html) — build, test, and repository layout.
+## Project
 
-## What Uzda is not
+Uzda does not load or change model weights, start a model provider, or sandbox command tools. Commands run with the operating-system permissions of the Uzda process. Traces are not guaranteed to be clean training data.
 
-- It is not a model trainer, and it does not load or change model weights.
-- It does not start a model provider; point a harness at a provider you run.
-- It does not sandbox command tools; they run with the Uzda process's OS permissions.
-- It does not guarantee that traces are clean training data.
+Uzda is pre-release; this documentation describes the current source tree, not a compatibility promise. The project is released under the MIT license.
 
-## Related projects
-
-Uzda is developed alongside separate executables, each in its own repository:
-[Ryskat](https://github.com/pwwwn/ryskat) evaluates harness candidates,
-[Zhereb](https://github.com/pwwwn/zhereb) builds artifacts from declared sources, and
-[Manezh](https://github.com/pwwwn/manezh) is for observability. Uzda does not link their code.
-
-## Status
-
-The project is pre-release. This documentation describes the current source tree, not a
-compatibility promise. Uzda is released under the MIT license.
+Related projects: [Ryskat](https://github.com/pwwwn/ryskat) evaluates harness candidates, [Zhereb](https://github.com/pwwwn/zhereb) builds artifacts from declared sources, and [Manezh](https://github.com/pwwwn/manezh) is for observability. Uzda does not link their code.
