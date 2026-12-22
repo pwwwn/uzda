@@ -1,6 +1,6 @@
 # Uzda
 
-[![Docs](https://github.com/pwwwn/uzda/actions/workflows/docs.yml/badge.svg)](https://github.com/pwwwn/uzda/actions/workflows/docs.yml) [![CI](https://github.com/pwwwn/uzda/actions/workflows/release.yml/badge.svg)](https://github.com/pwwwn/uzda/actions/workflows/release.yml) [![Latest release](https://img.shields.io/github/v/release/pwwwn/uzda?display_name=tag&sort=semver)](https://github.com/pwwwn/uzda/releases/latest) [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+[![Docs](https://github.com/pwwwn/uzda/actions/workflows/docs.yml/badge.svg)](https://pwwwn.github.io/uzda/) [![CI](https://github.com/pwwwn/uzda/actions/workflows/release.yml/badge.svg)](https://github.com/pwwwn/uzda/actions/workflows/release.yml) [![Latest release](https://img.shields.io/github/v/release/pwwwn/uzda?display_name=tag&sort=semver)](https://github.com/pwwwn/uzda/releases/latest) [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
 **A declarative LLM harness constructor and runtime for AI agents.**
 
