@@ -84,30 +84,30 @@ curl -LO https://github.com/pwwwn/uzda/releases/download/v0.0.1/uzda-0.0.1-x86_6
 sha256sum -c uzda-0.0.1-x86_64-unknown-linux-gnu.tar.gz.sha256
 tar -xzf uzda-0.0.1-x86_64-unknown-linux-gnu.tar.gz
 cd uzda-0.0.1-x86_64-unknown-linux-gnu
-./uzda validate examples/chat/harness.yaml
+./uzda validate examples/mood/harness.yaml
 ```
 
-Set the model profile in `examples/chat/harness.yaml` to an available OpenAI-compatible Chat Completions endpoint and its model ID. The example defaults to `http://127.0.0.1:9931/v1` and model ID `default`; Uzda does not start that provider. Then run:
+Set the model profile in `examples/mood/harness.yaml` to an available OpenAI-compatible Chat Completions endpoint and its model ID. The example defaults to `http://127.0.0.1:9931/v1` and model ID `default`; Uzda does not start that provider. Then run:
 
 ```sh
-./uzda run examples/chat/harness.yaml --query 'What is the capital of Latvia?'
+./uzda run examples/mood/harness.yaml --query 'What is the capital of Latvia?'
 ```
 
 For an interactive session on a Unix terminal:
 
 ```sh
-./uzda chat examples/chat/harness.yaml
+./uzda chat examples/mood/harness.yaml
 ```
 
 Provider compatibility varies, particularly for streaming. The [Quickstart](docs/src/quickstart.md) covers setup and platform details.
 
 ## Go further
 
-- [`examples/repo-brief.yaml`](examples/repo-brief.yaml) — the compact, runnable example above: native HTTP, selected response fields, stages, a budget, and MCP reuse.
+- [`examples/repo-brief.yaml`](examples/repo-brief.yaml) — a compact native HTTP tool example with selected response fields and MCP reuse.
 - [`examples/mood/`](examples/mood/README.md) — shared prompts, persistent history, multiple stages, and model-directed transitions.
 - [`examples/file-sorter/`](examples/file-sorter/README.md) — a document workflow with command tools. Requires Python 3, Poppler, `office-oxide`, and a model provider. Commands are not sandboxed; use only a disposable copy. Its validate/apply flow does not guarantee that apply uses exactly the plan previously validated.
 
-The release archive also includes the minimal `examples/chat` harness. These are starting points, not a definition of the product; the [harness manifest reference](docs/src/harness-manifest.md) describes the full declarative surface.
+The release archive includes the `examples/mood` harness and its prompt files. These examples are starting points, not a definition of the product; the [harness manifest reference](docs/src/harness-manifest.md) describes the full declarative surface.
 
 ## Interfaces and boundaries
 
@@ -132,5 +132,5 @@ The normal installation path is a release binary or package. For contributors or
 
 ```sh
 cargo build --locked
-cargo run -- validate examples/chat/harness.yaml
+cargo run -- validate examples/mood/harness.yaml
 ```
