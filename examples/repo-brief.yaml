@@ -1,0 +1,15 @@
+models:
+  - name: default
+    url: http://127.0.0.1:9931/v1
+    params: {temperature: 0, reasoning: false}
+
+reqs:
+  - name: github_repo
+    get: https://api.github.com/repos/{owner}/{repo}
+    headers:
+      Accept: application/vnd.github+json
+      User-Agent: Uzda/0.0.1
+    pick:
+      full_name: full_name
+      description: description
+    desc: Look up a public GitHub repository by owner/name.
