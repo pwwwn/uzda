@@ -11,11 +11,11 @@ create-missing = false
 
 [output.html]
 site-url = "/uzda/"
-default-theme = "light"
+default-theme = "rust"
 preferred-dark-theme = "navy"
 git-repository-url = "https://github.com/pwwwn/uzda"
 edit-url-template = "https://github.com/pwwwn/uzda/edit/main/docs/src/{path}"
-additional-css = ["theme/css/uzda.css"]
+
 additional-js = ["theme/js/site.js"]
 admonitions = true
 smart-punctuation = true

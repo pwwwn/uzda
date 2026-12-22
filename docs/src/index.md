@@ -1,22 +1,22 @@
-<div class="landing-intro">
-<h1>Uzda</h1>
-<p class="landing-lead">A declarative LLM harness constructor and runtime for AI agents. Make the decisions that shape a model's work—context, tools, stages, history, and limits—explicit, editable, and testable. A compact Rust runtime makes that control practical from hosted endpoints to constrained local inference, without a Python environment or heavyweight agent platform.</p>
-<p class="landing-actions"><a href="quickstart.html">Build your first harness</a><a href="overview.html">Understand the harness model</a></p>
-</div>
+# Uzda
 
-## Start with the task you have
+A declarative LLM harness constructor and runtime for AI agents. Make the decisions that shape a model's work—context, tools, stages, history, and limits—explicit, editable, and testable. A compact Rust runtime makes that control practical from hosted endpoints to constrained local inference, without a Python environment or a heavyweight agent platform.
 
-<ul class="doc-index">
-<li><a href="quickstart.html">Quickstart</a><span class="doc-summary">Configure a model endpoint, validate a harness, and run it.</span></li>
-<li><a href="harness-manifest.html">Harness manifest</a><span class="doc-summary">The complete reference for models, context, stages, tools, and budgets.</span></li>
-<li><a href="cli-and-chat.html">CLI and chat</a><span class="doc-summary">Run one request, script turns, or work interactively.</span></li>
-<li><a href="mcp.html">Build an MCP server</a><span class="doc-summary">Expose eligible local harness capabilities through supported transports.</span></li>
-<li><a href="http-api.html">HTTP API and proxy</a><span class="doc-summary">Run sessions over HTTP or route Chat Completions through Uzda.</span></li>
-<li><a href="traces-and-debugging.html">Glass-box traces</a><span class="doc-summary">Inspect execution records and understand request reconstruction.</span></li>
-<li><a href="security.html">Security and trust boundaries</a><span class="doc-summary">Understand command permissions, network exposure, and trace data.</span></li>
-<li><a href="examples.html">Examples</a><span class="doc-summary">Choose a minimal, multi-stage, or tool-driven harness.</span></li>
-<li><a href="development.html">Development</a><span class="doc-summary">Build, test, and verify the project.</span></li>
-</ul>
+- [Install Uzda and run a harness](quickstart.md)
+- [Download a release](https://github.com/pwwwn/uzda/releases)
+- [Understand the harness model](overview.md)
+
+## Start here
+
+- [Quickstart](quickstart.md) — install a release, configure a model endpoint, validate a harness, and run it.
+- [Harness manifest](harness-manifest.md) — the complete reference for models, context, stages, tools, and budgets.
+- [CLI and chat](cli-and-chat.md) — run one request, script turns, or work interactively.
+- [MCP](mcp.md) — expose eligible local harness capabilities through supported transports.
+- [HTTP API and proxy](http-api.md) — run sessions over HTTP or route Chat Completions through Uzda.
+- [Traces and debugging](traces-and-debugging.md) — inspect execution records and understand request reconstruction.
+- [Security](security.md) — understand command permissions, network exposure, and trace data.
+- [Examples](examples.md) — study different harness compositions.
+- [Development](development.md) — build, test, and verify the project.
 
 ## Why make the harness explicit?
 
@@ -24,7 +24,7 @@ Most AI agents share a simple operational shape: assemble context, ask a model, 
 
 Uzda's bet is that this engineering should be portable and cheap to run, not trapped inside a heavyweight app. The published Linux x86_64 GNU archive, including examples, is about 2.7 MB; release builds use static C runtime linkage for Linux GNU/musl and Windows MSVC targets. That matters when the model is small and inference is constrained: place the model endpoint on suitable available hardware, then use explicit context, tools, stages, and limits to make the most of it. Uzda orchestrates requests; it does not run inference or guarantee that every endpoint works on every device.
 
-Keep a harness in YAML and ordinary files; revise one component without rewriting the orchestrator; compare candidate files and evaluate them. External tooling can generate variants and search over components with grid search, evolutionary search, or other methods. This is especially useful with small models and constrained inference, where context and tools must be deliberate. Uzda validates and runs candidates; it does not include the optimizer or make a weak model stronger by magic.
+Keep a harness in YAML and ordinary files; revise one component without rewriting the orchestrator; diff candidates and evaluate them. External tooling can generate variants and search components with grid search, evolutionary search, or other methods. This is especially useful with small models and constrained inference, where context and tools must be deliberate. Uzda validates and runs candidates; it does not include the optimizer or make a weak model stronger by magic.
 
 ## Compose for the work at hand
 
