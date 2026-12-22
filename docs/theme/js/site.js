@@ -3,6 +3,20 @@
     "use strict";
 
     function init() {
+        // mdBook persists a visitor's theme choice and otherwise overrides the site's Rust theme.
+        try {
+            window.localStorage.setItem("mdbook-theme", "rust");
+        } catch (error) {
+            // The page still uses the Rust theme when storage is unavailable.
+        }
+        document.documentElement.classList.remove("light", "coal", "navy", "ayu");
+        document.documentElement.classList.add("rust");
+
+        var themeToggle = document.getElementById("mdbook-theme-toggle");
+        var themeMenu = document.getElementById("mdbook-theme-list");
+        if (themeToggle) themeToggle.remove();
+        if (themeMenu) themeMenu.remove();
+
         var path = window.location.pathname;
         var inRu = /\/ru\//.test(path);
         var file = path.split("/").pop();
