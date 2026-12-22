@@ -1,6 +1,10 @@
 # Uzda
 
+[![Docs](https://github.com/pwwwn/uzda/actions/workflows/docs.yml/badge.svg)](https://github.com/pwwwn/uzda/actions/workflows/docs.yml) [![CI](https://github.com/pwwwn/uzda/actions/workflows/release.yml/badge.svg)](https://github.com/pwwwn/uzda/actions/workflows/release.yml) [![Latest release](https://img.shields.io/github/v/release/pwwwn/uzda?display_name=tag&sort=semver)](https://github.com/pwwwn/uzda/releases/latest) [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+
 **A declarative LLM harness constructor and runtime for AI agents.**
+
+**[Read the documentation →](https://pwwwn.github.io/uzda/)**
 
 The mechanics of an AI agent are familiar: assemble context, ask a model, dispatch a tool, add the result, continue. What determines whether that agent is any good is the engineering around the exchange: what enters context, which tools are available at each stage, what history is kept, how work is divided, and where execution stops. In most stacks, those decisions are tangled in application code. To change the agent, you change the application; to compare candidates, you end up comparing implementations.
 
