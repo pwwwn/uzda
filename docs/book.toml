@@ -1,8 +1,8 @@
 [book]
-title = "Uzda"
+title = "Uzda — Declarative LLM Harness Runtime"
 authors = ["pwwwn"]
 language = "en"
-description = "Uzda is an agent runtime and harness router: YAML harness manifests, OpenAI-compatible models, command and HTTP tools, and execution traces."
+description = "Uzda is a lightweight Rust runtime for declarative AI agents. Define LLM context, tools, stages, and limits in YAML; run OpenAI-compatible models, build MCP servers, and inspect execution traces."
 src = "src"
 
 [build]

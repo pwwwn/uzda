@@ -1,0 +1,75 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9" xmlns:xhtml="http://www.w3.org/1999/xhtml">
+  <url>
+    <loc>https://pwwwn.github.io/uzda/</loc>
+    <xhtml:link rel="alternate" hreflang="en" href="https://pwwwn.github.io/uzda/" />
+    <xhtml:link rel="alternate" hreflang="ru" href="https://pwwwn.github.io/uzda/ru/" />
+    <xhtml:link rel="alternate" hreflang="x-default" href="https://pwwwn.github.io/uzda/" />
+  </url>
+  <url>
+    <loc>https://pwwwn.github.io/uzda/ru/</loc>
+    <xhtml:link rel="alternate" hreflang="en" href="https://pwwwn.github.io/uzda/" />
+    <xhtml:link rel="alternate" hreflang="ru" href="https://pwwwn.github.io/uzda/ru/" />
+    <xhtml:link rel="alternate" hreflang="x-default" href="https://pwwwn.github.io/uzda/" />
+  </url>
+  <url>
+    <loc>https://pwwwn.github.io/uzda/overview.html</loc>
+  </url>
+  <url>
+    <loc>https://pwwwn.github.io/uzda/quickstart.html</loc>
+  </url>
+  <url>
+    <loc>https://pwwwn.github.io/uzda/examples.html</loc>
+  </url>
+  <url>
+    <loc>https://pwwwn.github.io/uzda/harness-manifest.html</loc>
+  </url>
+  <url>
+    <loc>https://pwwwn.github.io/uzda/cli-and-chat.html</loc>
+  </url>
+  <url>
+    <loc>https://pwwwn.github.io/uzda/http-api.html</loc>
+  </url>
+  <url>
+    <loc>https://pwwwn.github.io/uzda/mcp.html</loc>
+  </url>
+  <url>
+    <loc>https://pwwwn.github.io/uzda/traces-and-debugging.html</loc>
+  </url>
+  <url>
+    <loc>https://pwwwn.github.io/uzda/security.html</loc>
+  </url>
+  <url>
+    <loc>https://pwwwn.github.io/uzda/development.html</loc>
+  </url>
+  <url>
+    <loc>https://pwwwn.github.io/uzda/ru/overview.html</loc>
+  </url>
+  <url>
+    <loc>https://pwwwn.github.io/uzda/ru/quickstart.html</loc>
+  </url>
+  <url>
+    <loc>https://pwwwn.github.io/uzda/ru/examples.html</loc>
+  </url>
+  <url>
+    <loc>https://pwwwn.github.io/uzda/ru/harness-manifest.html</loc>
+  </url>
+  <url>
+    <loc>https://pwwwn.github.io/uzda/ru/cli-and-chat.html</loc>
+  </url>
+  <url>
+    <loc>https://pwwwn.github.io/uzda/ru/http-api.html</loc>
+  </url>
+  <url>
+    <loc>https://pwwwn.github.io/uzda/ru/mcp.html</loc>
+  </url>
+  <url>
+    <loc>https://pwwwn.github.io/uzda/ru/traces-and-debugging.html</loc>
+  </url>
+  <url>
+    <loc>https://pwwwn.github.io/uzda/ru/security.html</loc>
+  </url>
+  <url>
+    <loc>https://pwwwn.github.io/uzda/ru/development.html</loc>
+  </url>
+</urlset>
