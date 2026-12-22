@@ -1,0 +1,31 @@
+[book]
+title = "Uzda"
+authors = ["pwwwn"]
+language = "en"
+description = "Uzda is an agent runtime and harness router: YAML harness manifests, OpenAI-compatible models, command and HTTP tools, and execution traces."
+src = "src"
+
+[build]
+build-dir = "book"
+create-missing = false
+
+[output.html]
+site-url = "/uzda/"
+default-theme = "light"
+preferred-dark-theme = "navy"
+git-repository-url = "https://github.com/pwwwn/uzda"
+edit-url-template = "https://github.com/pwwwn/uzda/edit/main/docs/src/{path}"
+additional-css = ["theme/css/uzda.css"]
+additional-js = ["theme/js/site.js"]
+admonitions = true
+smart-punctuation = true
+
+[output.html.fold]
+enable = true
+level = 1
+
+[output.html.search]
+limit-results = 30
+use-boolean-and = true
+boost-title = 2
+boost-hierarchy = 1

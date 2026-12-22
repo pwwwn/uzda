@@ -1,0 +1,529 @@
+/* Uzda docs theme.
+   Loaded after mdBook's built-in variables.css, so palette overrides win. */
+
+:root {
+    --uzda-brand: #4c53d8;
+    --uzda-brand-strong: #3a41bd;
+    --uzda-brand-soft: rgba(76, 83, 216, 0.12);
+    --uzda-radius: 10px;
+    --uzda-mono: ui-monospace, "SF Mono", SFMono-Regular, "JetBrains Mono",
+        "Cascadia Mono", Menlo, Consolas, "Liberation Mono", monospace;
+}
+
+/* ---------- palettes ---------- */
+
+html.light,
+html:not(.js) {
+    --bg: #ffffff;
+    --fg: #1e222a;
+    --sidebar-bg: #f6f7f9;
+    --sidebar-fg: #4a5364;
+    --sidebar-non-existant: #9aa3b2;
+    --sidebar-active: #3a41bd;
+    --sidebar-spacer: #e2e5ea;
+    --sidebar-header-border-color: #e2e5ea;
+    --scrollbar: #c6ccd6;
+    --icons: #79838f;
+    --icons-hover: #1e222a;
+    --links: #3f46c4;
+    --inline-code-color: #b02a4c;
+    --searchbar-bg: #ffffff;
+    --searchbar-fg: #1e222a;
+    --searchbar-border-color: #dfe3e9;
+    --searchbar-shadow-color: rgba(20, 30, 50, 0.08);
+    --searchresults-header-fg: #6b7484;
+    --searchresults-border-color: #e6e9ee;
+    --searchresults-li-bg: #f6f7f9;
+    --search-mark-bg: #ffe7a8;
+    --table-border-color: #e6e9ee;
+    --table-header-bg: #f6f7f9;
+    --table-alternate-bg: #fafbfc;
+    --quote-bg: #f6f7f9;
+    --quote-border: #dee2e8;
+    --warning-border: #dd9a2b;
+    --footnote-highlight: #dfe9ff;
+    --overlay-bg: rgba(20, 30, 50, 0.45);
+    --blockquote-note-color: #3f46c4;
+    --blockquote-tip-color: #1c8f63;
+    --blockquote-important-color: #8544cc;
+    --blockquote-warning-color: #c98218;
+    --blockquote-caution-color: #cf3b3b;
+    --theme-popup-bg: #ffffff;
+    --theme-popup-border: #e2e5ea;
+    --theme-hover: #eef0f4;
+    --color-scheme: light;
+}
+
+html.navy,
+html.coal {
+    --bg: #15171c;
+    --fg: #dde1e8;
+    --sidebar-bg: #101216;
+    --sidebar-fg: #97a1b2;
+    --sidebar-non-existant: #5d6674;
+    --sidebar-active: #b9bcff;
+    --sidebar-spacer: #24272e;
+    --sidebar-header-border-color: #24272e;
+    --scrollbar: #3a3f49;
+    --icons: #79839a;
+    --icons-hover: #e8ecf3;
+    --links: #aaa9ff;
+    --inline-code-color: #ff9db5;
+    --searchbar-bg: #1b1e25;
+    --searchbar-fg: #dde1e8;
+    --searchbar-border-color: #2a2e37;
+    --searchbar-shadow-color: rgba(0, 0, 0, 0.4);
+    --searchresults-header-fg: #8a94a6;
+    --searchresults-border-color: #282c34;
+    --searchresults-li-bg: #1b1e25;
+    --search-mark-bg: #6b5a1f;
+    --table-border-color: #282c34;
+    --table-header-bg: #1b1e25;
+    --table-alternate-bg: #191c22;
+    --quote-bg: #1b1e25;
+    --quote-border: #2c3038;
+    --warning-border: #b98524;
+    --footnote-highlight: #2b3550;
+    --overlay-bg: rgba(0, 0, 0, 0.6);
+    --blockquote-note-color: #aaa9ff;
+    --blockquote-tip-color: #5fd3a4;
+    --blockquote-important-color: #c79bff;
+    --blockquote-warning-color: #e0ab4b;
+    --blockquote-caution-color: #ff8080;
+    --theme-popup-bg: #1b1e25;
+    --theme-popup-border: #2c3038;
+    --theme-hover: #222630;
+    --color-scheme: dark;
+}
+
+html.navy,
+html.coal {
+    --uzda-brand: #8b8bff;
+    --uzda-brand-strong: #a9a9ff;
+    --uzda-brand-soft: rgba(139, 139, 255, 0.16);
+}
+
+/* ---------- layout ---------- */
+
+:root {
+    --content-max-width: 720px;
+    --sidebar-target-width: 280px;
+    --page-padding: 20px;
+}
+
+/* ---------- typography ---------- */
+
+html {
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto,
+        "Helvetica Neue", Arial, sans-serif;
+    -webkit-font-smoothing: antialiased;
+    text-rendering: optimizeLegibility;
+}
+
+.content {
+    line-height: 1.68;
+    font-size: 1.65rem;
+}
+
+.content p,
+.content li {
+    line-height: 1.68;
+    max-width: 60rem;
+}
+
+.content a.header {
+    color: inherit;
+    text-decoration: none;
+}
+
+.content main {
+    padding-bottom: 6rem;
+}
+
+.content h1,
+.content h2,
+.content h3,
+.content h4 {
+    font-weight: 650;
+    letter-spacing: -0.015em;
+    line-height: 1.25;
+}
+
+.content h1 {
+    margin: 0 0 1.2rem;
+    font-size: 2.15em;
+}
+
+.content h2 {
+    margin: 2.6rem 0 0.9rem;
+    padding-bottom: 0.35rem;
+    border-bottom: 1px solid var(--quote-border);
+    font-size: 1.5em;
+    scroll-margin-top: calc(var(--menu-bar-height) + 1rem);
+}
+
+.content h3 {
+    margin: 2rem 0 0.6rem;
+    font-size: 1.18em;
+}
+
+.content h4 {
+    margin: 1.5rem 0 0.5rem;
+    font-size: 1.02em;
+    color: var(--sidebar-fg);
+}
+
+.content a {
+    text-underline-offset: 2.5px;
+    text-decoration-thickness: 1px;
+}
+
+.content a:hover {
+    color: var(--uzda-brand);
+}
+
+.content a.btn,
+.content a.card,
+.content a.btn:hover,
+.content a.card:hover {
+    text-decoration: none;
+}
+
+.content hr {
+    border: 0;
+    border-top: 1px solid var(--quote-border);
+    margin: 2.5rem 0;
+}
+
+/* ---------- code ---------- */
+
+code {
+    font-family: var(--uzda-mono);
+}
+
+pre {
+    border: 1px solid var(--quote-border);
+    border-radius: var(--uzda-radius);
+    padding: 1.1rem 1.25rem;
+    line-height: 1.55;
+}
+
+pre > .buttons {
+    top: 0.55rem;
+    right: 0.55rem;
+}
+
+:not(pre) > code {
+    padding: 0.12em 0.36em;
+    border-radius: 5px;
+    background: var(--quote-bg);
+    font-size: 0.88em;
+    word-break: break-word;
+}
+
+/* ---------- tables ---------- */
+
+table {
+    width: 100%;
+    border-collapse: separate;
+    border-spacing: 0;
+    border: 1px solid var(--table-border-color);
+    border-radius: var(--uzda-radius);
+    overflow: hidden;
+    font-size: 0.94em;
+    margin: 1.5rem 0;
+}
+
+table th {
+    background: var(--table-header-bg);
+    font-weight: 600;
+    text-align: left;
+}
+
+table th,
+table td {
+    padding: 0.6em 0.85em;
+    border-bottom: 1px solid var(--table-border-color);
+}
+
+table tr:last-child td {
+    border-bottom: none;
+}
+
+/* ---------- blockquotes and admonitions ---------- */
+
+blockquote {
+    border-left: 3px solid var(--quote-border);
+    border-radius: 0 var(--uzda-radius) var(--uzda-radius) 0;
+    padding: 0.7rem 1.1rem;
+    margin: 1.6rem 0;
+    color: var(--sidebar-fg);
+}
+
+blockquote blockquote {
+    margin: 0.6rem 0;
+}
+
+blockquote.blockquote-tag {
+    border-left-width: 3px;
+    padding: 0.85rem 1.1rem;
+}
+
+blockquote.blockquote-tag-note {
+    border-left-color: var(--blockquote-note-color);
+}
+blockquote.blockquote-tag-tip {
+    border-left-color: var(--blockquote-tip-color);
+}
+blockquote.blockquote-tag-important {
+    border-left-color: var(--blockquote-important-color);
+}
+blockquote.blockquote-tag-warning {
+    border-left-color: var(--blockquote-warning-color);
+}
+blockquote.blockquote-tag-caution {
+    border-left-color: var(--blockquote-caution-color);
+}
+
+.blockquote-tag-title {
+    font-weight: 650;
+    letter-spacing: 0.02em;
+    text-transform: uppercase;
+    font-size: 0.8em;
+}
+
+blockquote.blockquote-tag-note .blockquote-tag-title {
+    color: var(--blockquote-note-color);
+}
+blockquote.blockquote-tag-tip .blockquote-tag-title {
+    color: var(--blockquote-tip-color);
+}
+blockquote.blockquote-tag-important .blockquote-tag-title {
+    color: var(--blockquote-important-color);
+}
+blockquote.blockquote-tag-warning .blockquote-tag-title {
+    color: var(--blockquote-warning-color);
+}
+blockquote.blockquote-tag-caution .blockquote-tag-title {
+    color: var(--blockquote-caution-color);
+}
+
+/* ---------- sidebar ---------- */
+
+.sidebar {
+    font-size: 1.5rem;
+    border-right: 1px solid var(--sidebar-header-border-color);
+}
+
+.sidebar .sidebar-scrollbox {
+    padding: 1rem 0 3rem;
+}
+
+.sidebar .part-title {
+    margin: 1.7rem 0 0.5rem;
+    padding: 0 1.1rem;
+    color: var(--sidebar-fg);
+    font-size: 0.78em;
+    font-weight: 700;
+    letter-spacing: 0.09em;
+    text-transform: uppercase;
+    opacity: 0.75;
+}
+
+.sidebar ol.chapter li.chapter-item {
+    margin: 0.1rem 0;
+    line-height: 1.5;
+}
+
+.sidebar ol.chapter li.chapter-item > .chapter-link-wrapper {
+    display: flex;
+    align-items: center;
+}
+
+/* The link fills the whole row, so hover and active states paint the full
+   width of the sidebar instead of just the text. */
+.sidebar ol.chapter li.chapter-item a {
+    flex: 1 1 auto;
+    display: block;
+    padding: 0.32rem 1.1rem;
+    color: var(--sidebar-fg);
+    text-decoration: none;
+    transition: color 0.12s ease, background-color 0.12s ease;
+}
+
+.sidebar ol.chapter li.chapter-item a:hover,
+.sidebar ol.chapter li.chapter-item:hover > .chapter-link-wrapper {
+    color: var(--fg);
+    background: var(--uzda-brand-soft);
+}
+
+.sidebar ol.chapter li.chapter-item a.active,
+.sidebar ol.chapter li.chapter-item > .chapter-link-wrapper.active {
+    color: var(--sidebar-active);
+    font-weight: 600;
+    box-shadow: inset 2px 0 0 var(--uzda-brand);
+    background: var(--uzda-brand-soft);
+}
+
+/* The generated chapter numbers add noise; part titles carry the structure. */
+.sidebar .chapter strong[aria-hidden="true"],
+.sidebar .chapter .chapter-number {
+    display: none;
+}
+
+/* ---------- toolbar ---------- */
+
+#lang-switch {
+    display: inline-flex;
+    align-items: center;
+    height: 2.4rem;
+    margin: 0 0.8rem 0 0;
+    padding: 0 1rem;
+    border: 1px solid var(--quote-border);
+    border-radius: 999px;
+    color: var(--sidebar-fg);
+    font-size: 1.2rem;
+    font-weight: 550;
+    letter-spacing: 0.01em;
+    text-decoration: none;
+    white-space: nowrap;
+    transition: color 0.12s ease, border-color 0.12s ease;
+}
+
+.right-buttons {
+    display: flex;
+    align-items: center;
+    gap: 0.15rem;
+}
+
+#lang-switch:hover {
+    color: var(--uzda-brand);
+    border-color: var(--uzda-brand);
+}
+
+/* ---------- landing page ---------- */
+
+.hero {
+    margin: 0.5rem 0 2.5rem;
+}
+
+.hero .eyebrow {
+    margin: 0 0 0.5rem;
+    color: var(--uzda-brand);
+    font-size: 1.2rem;
+    font-weight: 700;
+    letter-spacing: 0.14em;
+    text-transform: uppercase;
+}
+
+.hero h1 {
+    margin: 0 0 0.8rem;
+    font-size: clamp(3.4rem, 7vw, 4.8rem);
+    font-weight: 700;
+    letter-spacing: -0.035em;
+    line-height: 1.05;
+}
+
+.hero .lead {
+    max-width: 60rem;
+    margin: 0;
+    color: var(--sidebar-fg);
+    font-size: 1.08em;
+    line-height: 1.6;
+}
+
+.actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 1rem;
+    margin: 2rem 0 0;
+}
+
+.btn {
+    display: inline-flex;
+    align-items: center;
+    padding: 0.9rem 1.7rem;
+    border: 1px solid var(--quote-border);
+    border-radius: 8px;
+    background: var(--bg);
+    color: var(--fg);
+    font-size: 0.92em;
+    font-weight: 550;
+    text-decoration: none;
+    transition: border-color 0.12s ease, color 0.12s ease, transform 0.12s ease;
+}
+
+.btn:hover {
+    color: var(--uzda-brand);
+    border-color: var(--uzda-brand);
+    transform: translateY(-1px);
+}
+
+.btn.primary {
+    border-color: transparent;
+    background: var(--uzda-brand);
+    color: #ffffff;
+}
+
+html.navy .btn.primary,
+html.coal .btn.primary {
+    color: #14161b;
+}
+
+.btn.primary:hover {
+    background: var(--uzda-brand-strong);
+    color: #ffffff;
+}
+
+html.navy .btn.primary:hover,
+html.coal .btn.primary:hover {
+    color: #14161b;
+}
+
+.cards {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(20rem, 1fr));
+    gap: 1.2rem;
+    margin: 0 0 2.5rem;
+}
+
+.card {
+    display: block;
+    padding: 1.3rem 1.5rem;
+    border: 1px solid var(--quote-border);
+    border-radius: 12px;
+    background: var(--bg);
+    color: inherit;
+    text-decoration: none;
+    transition: border-color 0.14s ease, transform 0.14s ease,
+        box-shadow 0.14s ease;
+}
+
+.card:hover {
+    border-color: var(--uzda-brand);
+    transform: translateY(-2px);
+    box-shadow: 0 8px 22px -14px rgba(20, 30, 50, 0.5);
+}
+
+.card h3 {
+    margin: 0 0 0.4rem;
+    color: var(--fg);
+    font-size: 1em;
+    font-weight: 600;
+    letter-spacing: -0.005em;
+}
+
+.card p {
+    margin: 0;
+    color: var(--sidebar-fg);
+    font-size: 0.86em;
+    line-height: 1.5;
+}
+
+/* ---------- narrow screens ---------- */
+
+@media (max-width: 720px) {
+    .cards {
+        grid-template-columns: 1fr;
+    }
+}
