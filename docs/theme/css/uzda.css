@@ -1,19 +1,16 @@
 /* Uzda docs theme.
-   Loaded after mdBook's built-in variables.css, so palette overrides win.
-   Palette: neutral GitHub-like structure, copper accents from the house style. */
+
+   Deliberately small: mdBook's own layout and components are kept as they are,
+   and this file only sets the palette, the reading measure, and the sidebar
+   active state. Loaded after the built-in stylesheets, so it wins on ties. */
 
 :root {
-    --uzda-brand: #8a5c26;
-    --uzda-brand-strong: #6f491c;
-    --uzda-brand-soft: rgba(138, 92, 38, 0.1);
-    --uzda-shadow: rgba(40, 30, 20, 0.16);
-    --uzda-menubar: rgba(255, 255, 255, 0.82);
-    --uzda-radius: 10px;
-    --uzda-mono: "JetBrains Mono", "Fira Code", "Cascadia Code", ui-monospace,
-        SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
+    --content-max-width: 720px;
+    --sidebar-target-width: 270px;
+    --page-padding: 24px;
 }
 
-/* ---------- palettes ---------- */
+/* ---------- light ---------- */
 
 html.light,
 html:not(.js) {
@@ -29,7 +26,7 @@ html:not(.js) {
     --icons: #6e7781;
     --icons-hover: #1f2328;
     --links: #8a5c26;
-    --inline-code-color: #8a5c26;
+    --inline-code-color: #1f2328;
     --searchbar-bg: #ffffff;
     --searchbar-fg: #1f2328;
     --searchbar-border-color: #d8dee4;
@@ -38,10 +35,10 @@ html:not(.js) {
     --searchresults-border-color: #e6e8eb;
     --searchresults-li-bg: #f6f8fa;
     --search-mark-bg: #ffe2b8;
-    --table-border-color: #e6e8eb;
+    --table-border-color: #d8dee4;
     --table-header-bg: #f6f8fa;
-    --table-alternate-bg: #fafbfa;
-    --quote-bg: #f7f6f3;
+    --table-alternate-bg: #fafbfc;
+    --quote-bg: #f6f8fa;
     --quote-border: #d8dee4;
     --warning-border: #bf8700;
     --footnote-highlight: #f5e6cf;
@@ -53,9 +50,11 @@ html:not(.js) {
     --blockquote-caution-color: #cf222e;
     --theme-popup-bg: #ffffff;
     --theme-popup-border: #e6e8eb;
-    --theme-hover: #f0f1ee;
+    --theme-hover: #f0f2f4;
     --color-scheme: light;
 }
+
+/* ---------- dark ---------- */
 
 html.navy,
 html.coal {
@@ -71,7 +70,7 @@ html.coal {
     --icons: #7d8590;
     --icons-hover: #e6edf3;
     --links: #d0a77f;
-    --inline-code-color: #d0a77f;
+    --inline-code-color: #e6edf3;
     --searchbar-bg: #161b22;
     --searchbar-fg: #e6edf3;
     --searchbar-border-color: #30363d;
@@ -99,82 +98,54 @@ html.coal {
     --color-scheme: dark;
 }
 
-html.navy,
-html.coal {
-    --uzda-brand: #d0a77f;
-    --uzda-brand-strong: #e2c09b;
-    --uzda-brand-soft: rgba(208, 167, 127, 0.14);
-    --uzda-shadow: rgba(0, 0, 0, 0.5);
-    --uzda-menubar: rgba(13, 17, 23, 0.82);
-}
-
-/* ---------- layout ---------- */
-
-:root {
-    --content-max-width: 720px;
-    --sidebar-target-width: 280px;
-    --page-padding: 20px;
-}
-
-/* ---------- background texture ---------- */
-
-/* The texture lives on .page-wrapper: .page and .content above it are
-   transparent, so the weave shows through without touching the sidebar. */
-.page-wrapper {
-    background-image:
-        repeating-linear-gradient(
-            97deg,
-            rgba(138, 92, 38, 0.018) 0,
-            rgba(138, 92, 38, 0.018) 3px,
-            transparent 3px,
-            transparent 20px
-        ),
-        repeating-linear-gradient(
-            6deg,
-            rgba(31, 35, 40, 0.012) 0,
-            rgba(31, 35, 40, 0.012) 3px,
-            transparent 3px,
-            transparent 32px
-        );
-}
-
-html.navy .page-wrapper,
-html.coal .page-wrapper {
-    background-image:
-        repeating-linear-gradient(
-            97deg,
-            rgba(232, 221, 208, 0.014) 0,
-            rgba(232, 221, 208, 0.014) 3px,
-            transparent 3px,
-            transparent 20px
-        ),
-        repeating-linear-gradient(
-            6deg,
-            rgba(0, 0, 0, 0.14) 0,
-            rgba(0, 0, 0, 0.14) 3px,
-            transparent 3px,
-            transparent 32px
-        );
-}
-
-/* ---------- typography ---------- */
-
-html {
-    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto,
-        "Helvetica Neue", Arial, sans-serif;
-    -webkit-font-smoothing: antialiased;
-    text-rendering: optimizeLegibility;
-}
+/* ---------- text ---------- */
 
 .content {
-    line-height: 1.68;
-    font-size: 1.65rem;
+    font-size: 1.6rem;
+    line-height: 1.65;
 }
 
 .content p,
 .content li {
-    line-height: 1.68;
-    max-width: 60rem;
+    max-width: 62rem;
+}
+
+.content h1,
+.content h2,
+.content h3,
+.content h4 {
+    font-weight: 600;
+}
+
+.content h1 {
+    margin: 0 0 0.7em;
+    font-size: 1.9em;
+}
+
+.content h2 {
+    margin: 2.2em 0 0.6em;
+    font-size: 1.4em;
+}
+
+.content h3 {
+    margin: 1.7em 0 0.5em;
+    font-size: 1.15em;
+}
+
+.content h4 {
+    margin: 1.4em 0 0.4em;
+    font-size: 1em;
+}
+
+.content main {
+    padding-bottom: 4rem;
+}
+
+.content :not(pre) > code {
+    padding: 0.15em 0.35em;
+    border-radius: 4px;
+    background: var(--quote-bg);
+    font-size: 0.9em;
 }
 
 .content a.header {
@@ -182,439 +153,40 @@ html {
     text-decoration: none;
 }
 
-.content main {
-    padding-bottom: 6rem;
-}
-
-.content h1,
-.content h2,
-.content h3,
-.content h4 {
-    font-weight: 650;
-    letter-spacing: -0.015em;
-    line-height: 1.25;
-}
-
-.content h1 {
-    margin: 0 0 1.2rem;
-    font-size: 2.15em;
-}
-
-.content h2 {
-    margin: 2.6rem 0 0.9rem;
-    padding-bottom: 0.35rem;
-    border-bottom: 1px solid var(--quote-border);
-    font-size: 1.5em;
-    scroll-margin-top: calc(var(--menu-bar-height) + 1rem);
-}
-
-.content h3 {
-    margin: 2rem 0 0.6rem;
-    font-size: 1.18em;
-}
-
-.content h4 {
-    margin: 1.5rem 0 0.5rem;
-    font-size: 1.02em;
-    color: var(--sidebar-fg);
-}
-
-.content a {
-    text-underline-offset: 2.5px;
-    text-decoration-thickness: 1px;
-}
-
-.content a:hover {
-    color: var(--uzda-brand);
-}
-
-.content a.btn,
-.content a.card,
-.content a.btn:hover,
-.content a.card:hover {
-    text-decoration: none;
-}
-
-.content hr {
-    border: 0;
-    border-top: 1px solid var(--quote-border);
-    margin: 2.5rem 0;
-}
-
-.content :focus-visible,
-.sidebar a:focus-visible,
-#mdbook-menu-bar a:focus-visible,
-#mdbook-menu-bar button:focus-visible {
-    outline: 2px solid var(--uzda-brand);
+.content :focus-visible {
+    outline: 2px solid var(--links);
     outline-offset: 2px;
-    border-radius: 4px;
-}
-
-/* ---------- code ---------- */
-
-code {
-    font-family: var(--uzda-mono);
-}
-
-.content pre {
-    border: 1px solid var(--quote-border);
-    border-radius: var(--uzda-radius);
-    padding: 1.1rem 1.25rem;
-    line-height: 1.55;
-}
-
-.content pre > .buttons {
-    top: 0.55rem;
-    right: 0.55rem;
-}
-
-.content :not(pre) > code {
-    padding: 0.12em 0.36em;
-    border-radius: 5px;
-    background: var(--quote-bg);
-    font-size: 0.88em;
-    word-break: break-word;
-}
-
-/* ---------- tables ---------- */
-
-.content table {
-    width: 100%;
-    border-collapse: separate;
-    border-spacing: 0;
-    border: 1px solid var(--table-border-color);
-    border-radius: var(--uzda-radius);
-    overflow: hidden;
-    font-size: 0.94em;
-    margin: 1.5rem 0;
-}
-
-.content table th {
-    background: var(--table-header-bg);
-    font-weight: 600;
-    text-align: left;
-}
-
-.content table th,
-.content table td {
-    padding: 0.6em 0.85em;
-    border-bottom: 1px solid var(--table-border-color);
-}
-
-.content table tr:last-child td {
-    border-bottom: none;
-}
-
-/* ---------- blockquotes and admonitions ---------- */
-
-.content blockquote {
-    border-left: 3px solid var(--quote-border);
-    border-radius: 0 var(--uzda-radius) var(--uzda-radius) 0;
-    padding: 0.7rem 1.1rem;
-    margin: 1.6rem 0;
-    color: var(--sidebar-fg);
-}
-
-.content blockquote blockquote {
-    margin: 0.6rem 0;
-}
-
-.content blockquote.blockquote-tag {
-    border-left-width: 3px;
-    padding: 0.85rem 1.1rem;
-}
-
-.content blockquote.blockquote-tag-note {
-    border-left-color: var(--blockquote-note-color);
-}
-.content blockquote.blockquote-tag-tip {
-    border-left-color: var(--blockquote-tip-color);
-}
-.content blockquote.blockquote-tag-important {
-    border-left-color: var(--blockquote-important-color);
-}
-.content blockquote.blockquote-tag-warning {
-    border-left-color: var(--blockquote-warning-color);
-}
-.content blockquote.blockquote-tag-caution {
-    border-left-color: var(--blockquote-caution-color);
-}
-
-.content .blockquote-tag-title {
-    font-weight: 650;
-    letter-spacing: 0.02em;
-    text-transform: uppercase;
-    font-size: 0.8em;
-}
-
-.content blockquote.blockquote-tag-note .blockquote-tag-title {
-    color: var(--blockquote-note-color);
-}
-.content blockquote.blockquote-tag-tip .blockquote-tag-title {
-    color: var(--blockquote-tip-color);
-}
-.content blockquote.blockquote-tag-important .blockquote-tag-title {
-    color: var(--blockquote-important-color);
-}
-.content blockquote.blockquote-tag-warning .blockquote-tag-title {
-    color: var(--blockquote-warning-color);
-}
-.content blockquote.blockquote-tag-caution .blockquote-tag-title {
-    color: var(--blockquote-caution-color);
 }
 
 /* ---------- sidebar ---------- */
 
 .sidebar {
-    font-size: 1.5rem;
-    border-right: 1px solid var(--sidebar-header-border-color);
+    font-size: 1.4rem;
 }
 
-.sidebar .sidebar-scrollbox {
-    padding: 1rem 0 3rem;
-}
-
-.sidebar .part-title {
-    margin: 1.7rem 0 0.5rem;
-    padding: 0 1.1rem;
-    color: var(--sidebar-fg);
-    font-size: 0.78em;
-    font-weight: 700;
-    letter-spacing: 0.09em;
-    text-transform: uppercase;
-    opacity: 0.75;
-}
-
-.sidebar ol.chapter li.chapter-item {
-    margin: 0.1rem 0;
-    line-height: 1.5;
-}
-
-.sidebar ol.chapter li.chapter-item > .chapter-link-wrapper {
-    display: flex;
-    align-items: center;
-}
-
-/* The link fills the whole row, so hover and active states paint the full
-   width of the sidebar instead of just the text. */
-.sidebar ol.chapter li.chapter-item a {
-    flex: 1 1 auto;
-    display: block;
-    padding: 0.32rem 1.1rem;
-    color: var(--sidebar-fg);
-    text-decoration: none;
-    transition: color 0.12s ease, background-color 0.12s ease;
-}
-
-.sidebar ol.chapter li.chapter-item a:hover,
-.sidebar ol.chapter li.chapter-item:hover > .chapter-link-wrapper {
-    color: var(--fg);
-    background: var(--uzda-brand-soft);
-}
-
-.sidebar ol.chapter li.chapter-item a.active,
-.sidebar ol.chapter li.chapter-item > .chapter-link-wrapper.active {
+.sidebar ol.chapter li.chapter-item a.active {
     color: var(--sidebar-active);
     font-weight: 600;
-    box-shadow: inset 2px 0 0 var(--uzda-brand);
-    background: var(--uzda-brand-soft);
 }
 
-/* The generated chapter numbers add noise; part titles carry the structure. */
-.sidebar .chapter strong[aria-hidden="true"],
-.sidebar .chapter .chapter-number {
+/* Chapter numbers are noise at this depth; the part titles carry the structure. */
+.sidebar .chapter strong[aria-hidden="true"] {
     display: none;
 }
 
-/* ---------- toolbar ---------- */
-
-#mdbook-menu-bar {
-    background-color: var(--uzda-menubar);
-    border-block-end-color: transparent;
-    -webkit-backdrop-filter: saturate(1.15) blur(14px);
-    backdrop-filter: saturate(1.15) blur(14px);
-}
+/* ---------- language switch ---------- */
 
 #lang-switch {
-    display: inline-flex;
-    align-items: center;
-    height: 2.4rem;
-    margin: 0 0.8rem 0 0;
-    padding: 0 1rem;
-    border: 1px solid var(--quote-border);
-    border-radius: 999px;
-    color: var(--sidebar-fg);
-    font-size: 1.2rem;
-    font-weight: 550;
-    letter-spacing: 0.01em;
+    align-self: center;
+    margin: 0 0.6rem 0 0;
+    padding: 0 0.4rem;
+    color: var(--icons);
+    font-size: 1.4rem;
     text-decoration: none;
     white-space: nowrap;
-    transition: color 0.12s ease, border-color 0.12s ease;
-}
-
-.right-buttons {
-    display: flex;
-    align-items: center;
-    gap: 0.15rem;
 }
 
 #lang-switch:hover {
-    color: var(--uzda-brand);
-    border-color: var(--uzda-brand);
-}
-
-/* ---------- landing page ---------- */
-
-.hero {
-    position: relative;
-    isolation: isolate;
-    margin: 0.5rem 0 2.5rem;
-}
-
-/* A soft copper wash behind the title, nothing more. */
-.hero::before {
-    content: "";
-    position: absolute;
-    inset: -3rem -2rem auto -2rem;
-    height: 22rem;
-    background: radial-gradient(
-        62% 72% at 18% 0%,
-        var(--uzda-brand-soft) 0%,
-        transparent 72%
-    );
-    pointer-events: none;
-    z-index: -1;
-}
-
-.hero .eyebrow {
-    display: inline-flex;
-    align-items: center;
-    gap: 0.8rem;
-    margin: 0 0 0.5rem;
-    color: var(--uzda-brand);
-    font-size: 1.2rem;
-    font-weight: 700;
-    letter-spacing: 0.14em;
-    text-transform: uppercase;
-}
-
-.hero .eyebrow::before {
-    content: "";
-    width: 2.4rem;
-    height: 2px;
-    border-radius: 2px;
-    background: var(--uzda-brand);
-    opacity: 0.55;
-}
-
-.hero h1 {
-    margin: 0 0 0.8rem;
-    font-size: clamp(3.4rem, 7vw, 4.8rem);
-    font-weight: 700;
-    letter-spacing: -0.035em;
-    line-height: 1.05;
-}
-
-.hero .lead {
-    max-width: 60rem;
-    margin: 0;
-    color: var(--sidebar-fg);
-    font-size: 1.08em;
-    line-height: 1.6;
-}
-
-.actions {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 1rem;
-    margin: 2rem 0 0;
-}
-
-.btn {
-    display: inline-flex;
-    align-items: center;
-    padding: 0.9rem 1.7rem;
-    border: 1px solid var(--quote-border);
-    border-radius: 8px;
-    background: var(--bg);
-    color: var(--fg);
-    font-size: 0.92em;
-    font-weight: 550;
-    text-decoration: none;
-    transition: border-color 0.12s ease, color 0.12s ease, transform 0.12s ease;
-}
-
-.btn:hover {
-    color: var(--uzda-brand);
-    border-color: var(--uzda-brand);
-    transform: translateY(-1px);
-}
-
-.btn.primary {
-    border-color: transparent;
-    background: var(--uzda-brand);
-    color: #ffffff;
-}
-
-html.navy .btn.primary,
-html.coal .btn.primary {
-    color: #1a1612;
-}
-
-.btn.primary:hover {
-    background: var(--uzda-brand-strong);
-    color: #ffffff;
-}
-
-html.navy .btn.primary:hover,
-html.coal .btn.primary:hover {
-    color: #1a1612;
-}
-
-.cards {
-    display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(20rem, 1fr));
-    gap: 1.2rem;
-    margin: 0 0 2.5rem;
-}
-
-.card {
-    display: block;
-    padding: 1.3rem 1.5rem;
-    border: 1px solid var(--quote-border);
-    border-radius: 12px;
-    background: var(--bg);
-    color: inherit;
-    text-decoration: none;
-    transition: border-color 0.14s ease, transform 0.14s ease,
-        box-shadow 0.14s ease;
-}
-
-.card:hover {
-    border-color: var(--uzda-brand);
-    transform: translateY(-2px);
-    box-shadow: 0 10px 26px -16px var(--uzda-shadow);
-}
-
-.card h3 {
-    margin: 0 0 0.4rem;
-    color: var(--fg);
-    font-size: 1em;
-    font-weight: 600;
-    letter-spacing: -0.005em;
-}
-
-.card p {
-    margin: 0;
-    color: var(--sidebar-fg);
-    font-size: 0.86em;
-    line-height: 1.5;
-}
-
-/* ---------- narrow screens ---------- */
-
-@media (max-width: 720px) {
-    .cards {
-        grid-template-columns: 1fr;
-    }
+    color: var(--links);
+    text-decoration: underline;
 }
